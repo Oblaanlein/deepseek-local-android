@@ -32,10 +32,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -153,6 +155,21 @@ fun InputCard(
     }
 
     Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+        // 已选附件（含「修改消息」时带回来的原图）显示在输入卡片上方，随时能删
+        if (pending.isNotEmpty()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                pending.forEach { a ->
+                    AttachmentChip(a) { onRemoveAttachment(a.id) }
+                }
+            }
+        }
+
         Column(
             Modifier
                 .fillMaxWidth()
@@ -161,6 +178,15 @@ fun InputCard(
                 .border(1.dp, c.divider, RoundedCornerShape(22.dp))
                 .padding(start = 14.dp, top = 14.dp, end = 14.dp, bottom = 10.dp)
         ) {
+            val fieldScroll = rememberScrollState()
+            // 文本超过 6 行后输入框内部滚动：继续打字时把视口拉到最新一行，
+            // 否则新输入的内容在可视区下方，得手动往下拉才看得见
+            LaunchedEffect(input) {
+                withFrameNanos { }
+                if (fieldScroll.value != fieldScroll.maxValue) {
+                    fieldScroll.scrollTo(fieldScroll.maxValue)
+                }
+            }
             Box(Modifier.fillMaxWidth()) {
                 if (input.isEmpty()) {
                     Text(
@@ -168,7 +194,6 @@ fun InputCard(
                         style = DsType.body.copy(color = c.textTertiary, fontSize = 15.sp)
                     )
                 }
-                val fieldScroll = rememberScrollState()
                 BasicTextField(
                     value = input,
                     onValueChange = onInput,
@@ -258,22 +283,8 @@ fun InputCard(
             )
         }
 
-        // 附件面板：已选文件缩略图 + 拍照/相册/文件
+        // 附件面板：拍照/相册/文件（已选的文件缩略图在卡片上方）
         if (attachOpen) {
-            if (pending.isNotEmpty()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(top = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    pending.forEach { a ->
-                        AttachmentChip(a) { onRemoveAttachment(a.id) }
-                    }
-                }
-            }
-
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -320,16 +331,17 @@ private fun AttachmentChip(a: Attachment, onRemove: () -> Unit) {
             .clip(RoundedCornerShape(10.dp))
             .background(c.surfaceAlt)
     ) {
-        if (a.isImage) {
-            val bmp = remember(a.path) { android.graphics.BitmapFactory.decodeFile(a.path) }
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = a.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(64.dp)
-                )
-            }
+        // 图片解不出来（导入的旧会话里附件路径已失效）时退回图标 + 文件名，别留一个空框
+        val bmp = if (a.isImage) {
+            remember(a.path) { android.graphics.BitmapFactory.decodeFile(a.path) }
+        } else null
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = a.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(64.dp)
+            )
         } else {
             Column(
                 Modifier
@@ -338,7 +350,12 @@ private fun AttachmentChip(a: Attachment, onRemove: () -> Unit) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                DsIcon(IconKind.File, size = 20.dp, tint = c.textSecondary, stroke = 1.5f)
+                DsIcon(
+                    if (a.isImage) IconKind.Image else IconKind.File,
+                    size = 20.dp,
+                    tint = c.textSecondary,
+                    stroke = 1.5f
+                )
                 Spacer(Modifier.height(3.dp))
                 Text(
                     a.name,

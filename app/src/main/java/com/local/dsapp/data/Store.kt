@@ -14,36 +14,70 @@ class Store(context: Context) {
     private val prefs = context.applicationContext
         .getSharedPreferences("dsapp-sessions", Context.MODE_PRIVATE)
 
-    fun sessions(): List<Session> {
-        val raw = prefs.getString(KEY_INDEX, null) ?: return emptyList()
-        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
-        val ids = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotEmpty() } }
-        return ids.mapNotNull { load(it) }.sortedByDescending { it.updatedAt }
+    /**
+     * id 索引缓存。
+     *
+     * 原来 save() / delete() 里都调 sessions()，而 sessions() 会把**每个会话的 JSON 全解析一遍**——
+     * 一次保存等于把整个数据库重读一次，删除一个对话要卡好几百毫秒（大会话几十 MB）。
+     * 索引只是一串 id，缓存在内存里就够了，写入时同步维护。
+     */
+    private var indexCache: MutableList<String>? = null
+
+    @Synchronized
+    private fun index(): MutableList<String> {
+        indexCache?.let { return it }
+        val raw = prefs.getString(KEY_INDEX, null)
+        val arr = runCatching { JSONArray(raw ?: "[]") }.getOrNull() ?: JSONArray()
+        val list = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            arr.optString(i).takeIf { it.isNotEmpty() }?.let { id -> list.add(id) }
+        }
+        indexCache = list
+        return list
     }
+
+    private fun writeIndex() {
+        prefs.edit().putString(KEY_INDEX, JSONArray(index()).toString()).apply()
+    }
+
+    fun sessions(): List<Session> = index().mapNotNull { load(it) }.sortedByDescending { it.updatedAt }
 
     fun load(id: String): Session? {
         val raw = prefs.getString(key(id), null) ?: return null
         return runCatching { sessionFromJson(JSONObject(raw)) }.getOrNull()
     }
 
+    @Synchronized
     fun save(session: Session) {
         prefs.edit().putString(key(session.id), session.toJson().toString()).apply()
-        val ids = sessions().map { it.id }.toMutableList()
+        val ids = index()
         if (!ids.contains(session.id)) {
             ids.add(0, session.id)
-            prefs.edit().putString(KEY_INDEX, JSONArray(ids).toString()).apply()
+            writeIndex()
         }
     }
 
+    @Synchronized
     fun delete(id: String) {
-        val ids = sessions().map { it.id }.filter { it != id }
-        prefs.edit()
-            .remove(key(id))
-            .putString(KEY_INDEX, JSONArray(ids).toString())
-            .apply()
+        index().remove(id)
+        prefs.edit().remove(key(id)).apply()
+        writeIndex()
+    }
+
+    /** 批量删除：索引只写一次，比逐个 delete 少一半 IO */
+    @Synchronized
+    fun deleteAll(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val set = ids.toHashSet()
+        index().removeAll(set)
+        val editor = prefs.edit()
+        set.forEach { editor.remove(key(it)) }
+        editor.putString(KEY_INDEX, JSONArray(index()).toString())
+        editor.apply()
     }
 
     fun clear() {
+        indexCache = null
         prefs.edit().clear().apply()
     }
 

@@ -63,7 +63,10 @@ data class UiState(
     val importing: Boolean = false,
     /** 已解析 / 总数 */
     val importDone: Int = 0,
-    val importTotal: Int = 0
+    val importTotal: Int = 0,
+    /** 备份里可导入的对话（非空时弹勾选列表） */
+    val importCandidates: List<com.local.dsapp.data.Backup.Entry> = emptyList(),
+    val importSelected: Set<String> = emptySet()
 ) {
     val inChat: Boolean get() = active != null
     val chain: List<Msg> get() = active?.visibleChain().orEmpty()
@@ -123,10 +126,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /* ------------------------------------------------------------- 会话管理 */
 
     fun deleteSession(id: String) {
-        store.delete(id)
+        // 内存里摘掉即可；store.sessions() 会把全部会话重新解析一遍（大会话要几百毫秒）
+        viewModelScope.launch(Dispatchers.IO) { runCatching { store.delete(id) } }
         _state.update { st ->
             st.copy(
-                sessions = store.sessions(),
+                sessions = st.sessions.filterNot { it.id == id },
                 active = if (st.active?.id == id) null else st.active,
                 selectedIds = st.selectedIds - id
             )
@@ -167,7 +171,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteSelected() {
         val ids = _state.value.selectedIds
-        ids.forEach { store.delete(it) }
+        // 批量删：索引只写一次，且不重新解析全部会话
+        viewModelScope.launch(Dispatchers.IO) { runCatching { store.deleteAll(ids) } }
         _state.update { st ->
             st.copy(
                 sessions = st.sessions.filterNot { it.id in ids },
@@ -252,52 +257,144 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** 导出成官方格式的 zip（网页版可直接导入） */
     fun exportZip(): ByteArray = com.local.dsapp.data.Backup.exportZip(store.sessions())
 
+    /** 待导入的文件；[legacyCache] 只有早期纯 JSON 备份才用（zip 走磁盘重读，不占内存） */
+    private var importUri: Uri? = null
+    private var legacyCache: List<Session>? = null
+
+    private fun copyToCache(ctx: android.content.Context, uri: Uri): File {
+        val tmp = File(ctx.cacheDir, "import-" + System.currentTimeMillis() + ".bin")
+        ctx.contentResolver.openInputStream(uri)?.use { raw ->
+            tmp.outputStream().use { out -> raw.copyTo(out, 128 * 1024) }
+        } ?: throw IllegalStateException("打不开这个文件")
+        return tmp
+    }
+
     /**
-     * 导入：支持官方 zip 备份，也兼容早期的纯 JSON。
-     * 全程在 IO 线程 + 流式读取（官方备份可达几十 MB，单会话几千条消息），结果用 toast 回报。
+     * 第一步：读出备份里有哪些对话，交给用户勾选。
+     * zip 只读 chat_session_index.json，不解析会话本体——几十 MB 的包也是秒开。
      */
-    fun importBackup(uri: Uri) {
+    fun pickImport(uri: Uri) {
         val ctx = getApplication<Application>()
         viewModelScope.launch {
             _state.update { it.copy(importing = true, importDone = 0, importTotal = 0) }
-            val msg = withContext(Dispatchers.IO) {
+            val res = withContext(Dispatchers.IO) {
                 runCatching {
-                    // ZipFile 需要文件路径，先把 SAF 的流落到缓存目录（官方备份是 STORED 未压缩，拷贝很快）
-                    val tmp = File(ctx.cacheDir, "import-" + System.currentTimeMillis() + ".bin")
+                    val tmp = copyToCache(ctx, uri)
                     try {
-                        ctx.contentResolver.openInputStream(uri)?.use { raw ->
-                            tmp.outputStream().use { out -> raw.copyTo(out, 128 * 1024) }
-                        } ?: throw IllegalStateException("打不开这个文件")
-
                         val head = ByteArray(2)
                         tmp.inputStream().use { it.read(head) }
-
-                        val result = if (com.local.dsapp.data.Backup.isZip(head)) {
-                            com.local.dsapp.data.Backup.importZipFile(tmp) { done, total ->
-                                _state.update { it.copy(importDone = done, importTotal = total) }
-                            }
+                        if (com.local.dsapp.data.Backup.isZip(head)) {
+                            legacyCache = null
+                            com.local.dsapp.data.Backup.listEntries(tmp) to null
                         } else {
-                            com.local.dsapp.data.Backup.Result(
-                                com.local.dsapp.data.Backup.importLegacyJson(
-                                    tmp.readText(Charsets.UTF_8)
-                                ), 0, null
+                            // 早期纯 JSON 备份：整份解析（文件本身不大），结果缓存下来
+                            val sessions = com.local.dsapp.data.Backup.importLegacyJson(
+                                tmp.readText(Charsets.UTF_8)
                             )
-                        }
-
-                        result.sessions.forEach { store.save(it) }
-                        _state.update { it.copy(sessions = store.sessions()) }
-
-                        if (result.failed > 0) {
-                            "已导入 ${result.sessions.size} 个对话，${result.failed} 个失败：${result.firstError}"
-                        } else {
-                            "已导入 ${result.sessions.size} 个对话"
+                            legacyCache = sessions
+                            sessions.map {
+                                com.local.dsapp.data.Backup.Entry(
+                                    it.id, it.title, it.messages.size, it.updatedAt
+                                )
+                            } to null
                         }
                     } finally {
                         tmp.delete()
                     }
-                }.getOrElse { "导入失败：${it.message ?: it.javaClass.simpleName}" }
+                }
             }
-            _state.update { it.copy(importing = false, toast = msg) }
+            res.onSuccess { (entries, _) ->
+                importUri = uri
+                if (entries.isEmpty()) {
+                    _state.update { it.copy(importing = false, toast = "这个备份里没有对话") }
+                } else {
+                    _state.update {
+                        it.copy(
+                            importing = false,
+                            importCandidates = entries,
+                            importSelected = entries.map { e -> e.id }.toSet()
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        importing = false,
+                        toast = "导入失败：${err.message ?: err.javaClass.simpleName}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleImportSelected(id: String) = _state.update {
+        val next = if (id in it.importSelected) it.importSelected - id else it.importSelected + id
+        it.copy(importSelected = next)
+    }
+
+    fun selectAllImport(all: Boolean) = _state.update {
+        it.copy(importSelected = if (all) it.importCandidates.map { e -> e.id }.toSet() else emptySet())
+    }
+
+    fun cancelImport() {
+        importUri = null
+        legacyCache = null
+        _state.update { it.copy(importCandidates = emptyList(), importSelected = emptySet()) }
+    }
+
+    /** 第二步：只导入勾选的那些 */
+    fun confirmImport() {
+        val uri = importUri
+        val only = _state.value.importSelected
+        if (uri == null) return
+        if (only.isEmpty()) {
+            _state.update { it.copy(toast = "至少选一个对话") }
+            return
+        }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            _state.update { it.copy(importing = true, importDone = 0, importTotal = 0) }
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val legacy = legacyCache
+                    if (legacy != null) {
+                        legacy.filter { it.id in only }
+                    } else {
+                        val tmp = copyToCache(ctx, uri)
+                        try {
+                            com.local.dsapp.data.Backup.importZipFile(tmp, only) { done, total ->
+                                _state.update { it.copy(importDone = done, importTotal = total) }
+                            }.sessions
+                        } finally {
+                            tmp.delete()
+                        }
+                    }.also { list -> list.forEach { store.save(it) } }
+                }
+            }
+            importUri = null
+            legacyCache = null
+            outcome.onSuccess { list ->
+                _state.update { st ->
+                    st.copy(
+                        importing = false,
+                        importCandidates = emptyList(),
+                        importSelected = emptySet(),
+                        // 内存里合并，不再 store.sessions() 全量重读
+                        sessions = (st.sessions.filterNot { s -> list.any { it.id == s.id } } + list)
+                            .sortedByDescending { it.updatedAt },
+                        toast = "已导入 ${list.size} 个对话"
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        importing = false,
+                        importCandidates = emptyList(),
+                        importSelected = emptySet(),
+                        toast = "导入失败：${err.message ?: err.javaClass.simpleName}"
+                    )
+                }
+            }
         }
     }
 
@@ -375,14 +472,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /* ------------------------------------------------------------- 分支 */
 
-    /** 「修改」：把该问题填回输入框，发送时另开一个分支 */
+    /** 「修改」：把该问题（连同附件）填回输入框，发送时另开一个分支 */
     fun beginEdit(msgId: String) {
         val st = _state.value
         val msg = st.active?.messages?.firstOrNull { it.id == msgId } ?: return
-        _state.update { it.copy(input = msg.text, editingId = msgId) }
+        _state.update {
+            it.copy(
+                input = msg.text,
+                editingId = msgId,
+                // 原消息带的图片/文件一起带回来，可以在修改时删掉或补充
+                pending = msg.attachments,
+                attachOpen = false
+            )
+        }
     }
 
-    fun cancelEdit() = _state.update { it.copy(editingId = null, input = "") }
+    fun cancelEdit() = _state.update {
+        it.copy(editingId = null, input = "", pending = emptyList(), attachOpen = false)
+    }
 
     /** 翻页：在同父节点的兄弟之间切换 */
     /** 在内存里替换一条会话，避免每次操作都从 SharedPreferences 全量重读 + 解析（大会话要几百毫秒） */
@@ -424,33 +531,62 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** 删除某一轮问答：把它和它的回答摘掉，后面的轮次接回上一轮（官方网页版的按轮删除） */
     fun deleteRound(userMsgId: String) {
         val s = _state.value.active ?: return
-        val chain = s.visibleChain()
-        val idx = chain.indexOfFirst { it.id == userMsgId }
-        if (idx < 0) return
-        val msg = chain[idx]
-        val parentId = msg.parentId
-        val doomed = s.descendantsOf(userMsgId) + userMsgId
-        val nextMsg = chain.getOrNull(idx + 2)   // idx+1 是本轮回答，idx+2 是下一轮提问
-
-        var msgs = s.messages.filterNot { it.id in doomed }
-        msgs = msgs.map {
-            when {
-                nextMsg != null && it.id == nextMsg.id -> it.copy(parentId = parentId)
-                it.selectedChildId in doomed -> it.copy(selectedChildId = null)
-                else -> it
-            }
-        }
-
-        var next = s.copy(messages = msgs)
-        if (nextMsg != null) {
-            next = if (parentId == null) next.copy(rootMessageId = nextMsg.id)
-            else next.selectChild(parentId, nextMsg.id)
-        }
-        if (next.rootMessageId in doomed) next = next.copy(rootMessageId = null)
-        next = next.copy(updatedAt = System.currentTimeMillis())
-
+        val next = removeRounds(s, listOf(userMsgId))
         persist(next)
         _state.update { it.copy(active = next, sessions = withSession(it.sessions, next)) }
+    }
+
+    /** 批量删除多轮（右边栏多选） */
+    fun deleteRounds(userMsgIds: Collection<String>) {
+        val s = _state.value.active ?: return
+        if (userMsgIds.isEmpty()) return
+        val next = removeRounds(s, userMsgIds)
+        persist(next)
+        _state.update { it.copy(active = next, sessions = withSession(it.sessions, next)) }
+    }
+
+    /**
+     * 摘掉若干轮：连同它们的下游一起删，但**保留下一个提问及其之后**，把下一个提问接回被删那轮的父节点。
+     *
+     * 原来直接用 `descendantsOf(userMsgId)` 当删除集合，而链上的下一轮提问也是它的后代，
+     * 于是「删中间某一轮」会把这轮之后的所有对话一起删掉，根节点还会指向已删节点（对话变空白）。
+     */
+    private fun removeRounds(session: Session, ids: Collection<String>): Session {
+        var s = session
+        val chain = s.visibleChain()
+        // 从后往前删，前面轮次的索引不会失效
+        val ordered = chain.withIndex()
+            .filter { it.value.isUser && it.value.id in ids }
+            .sortedByDescending { it.index }
+            .map { it.value.id }
+
+        ordered.forEach { uid ->
+            val cur = s.visibleChain()
+            val idx = cur.indexOfFirst { it.id == uid }
+            if (idx < 0) return@forEach
+            val parentId = cur[idx].parentId
+            val nextMsg = cur.getOrNull(idx + 2)
+            val doomed = s.descendantsOf(uid) + uid
+            // 下一个提问及其下游要保留
+            val keep = nextMsg?.let { s.descendantsOf(it.id) + it.id }.orEmpty()
+            val remove = doomed - keep
+
+            val msgs = s.messages.filterNot { it.id in remove }.map {
+                when {
+                    nextMsg != null && it.id == nextMsg.id -> it.copy(parentId = parentId)
+                    it.selectedChildId in remove -> it.copy(selectedChildId = null)
+                    else -> it
+                }
+            }
+            s = s.copy(messages = msgs)
+            s = when {
+                nextMsg != null && parentId == null -> s.copy(rootMessageId = nextMsg.id)
+                nextMsg != null -> s.selectChild(parentId, nextMsg.id)
+                parentId == null -> s.copy(rootMessageId = null)
+                else -> s
+            }
+        }
+        return s.copy(updatedAt = System.currentTimeMillis())
     }
 
     fun stop() {

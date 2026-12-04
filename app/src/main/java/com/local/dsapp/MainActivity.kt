@@ -12,20 +12,29 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -38,14 +47,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.local.dsapp.ui.ChatScreen
 import com.local.dsapp.ui.ChatViewModel
+import com.local.dsapp.ui.DsIcon
 import com.local.dsapp.ui.DsTheme
 import com.local.dsapp.ui.DsType
 import com.local.dsapp.ui.HistoryDrawer
+import com.local.dsapp.ui.IconKind
 import com.local.dsapp.ui.LocalDsColors
 import com.local.dsapp.ui.SettingsScreen
 import kotlinx.coroutines.delay
@@ -96,7 +109,7 @@ private fun Root(vm: ChatViewModel) {
                 onAutoCollapseLong = vm::setAutoCollapseLong,
                 onRefreshBalance = vm::refreshBalance,
                 onExport = { vm.exportZip() },
-                onImport = { uri -> vm.importBackup(uri) },
+                onImport = { uri -> vm.pickImport(uri) },
                 onToast = { msg -> vm.toast(msg) }
             )
         } else {
@@ -116,6 +129,7 @@ private fun Root(vm: ChatViewModel) {
                 onToast = { msg -> vm.toast(msg) },
                 onOpenUrl = openUrl,
                 onDeleteRound = { id -> vm.deleteRound(id) },
+                onDeleteRounds = { ids -> vm.deleteRounds(ids) },
                 onToggleAttach = { vm.toggleAttach() },
                 onRemoveAttachment = { id -> vm.removeAttachment(id) },
                 onAddUri = { uri, name, mime, isImage -> vm.addAttachment(uri, name, mime, isImage) }
@@ -170,12 +184,147 @@ private fun Root(vm: ChatViewModel) {
         // 导入进度：模态弹窗，不可点掉（解析期间别让用户乱点）
         if (state.importing) {
             ImportProgressDialog(done = state.importDone, total = state.importTotal)
+        } else if (state.importCandidates.isNotEmpty()) {
+            ImportPickerDialog(
+                candidates = state.importCandidates,
+                selected = state.importSelected,
+                onToggle = vm::toggleImportSelected,
+                onSelectAll = vm::selectAllImport,
+                onConfirm = vm::confirmImport,
+                onCancel = vm::cancelImport
+            )
         }
 
         LaunchedEffect(toast) {
             if (toast != null) {
                 delay(1800)
                 vm.clearToast()
+            }
+        }
+    }
+}
+
+/**
+ * 导入二级菜单：列出备份里的对话，勾选后只导入选中的那些。
+ * 列表来自 chat_session_index.json，不解析会话本体，几十 MB 的包也能秒开。
+ */
+@Composable
+private fun ImportPickerDialog(
+    candidates: List<com.local.dsapp.data.Backup.Entry>,
+    selected: Set<String>,
+    onToggle: (String) -> Unit,
+    onSelectAll: (Boolean) -> Unit,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val c = LocalDsColors.current
+    val all = selected.size == candidates.size
+    val dateFmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US) }
+
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(c.surface)
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 12.dp, top = 16.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("选择要导入的对话", style = DsType.title.copy(color = c.text, fontSize = 16.5.sp))
+                    Text(
+                        "共 ${candidates.size} 个，已选 ${selected.size} 个",
+                        style = DsType.label.copy(color = c.textSecondary, fontSize = 12.5.sp)
+                    )
+                }
+                Text(
+                    if (all) "全不选" else "全选",
+                    style = DsType.body.copy(color = c.accent, fontSize = 14.sp),
+                    modifier = Modifier
+                        .clickable { onSelectAll(!all) }
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                )
+            }
+
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .height(1.dp)
+                    .background(c.divider)
+            )
+
+            LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                items(candidates, key = { it.id }) { e ->
+                    val checked = e.id in selected
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggle(e.id) }
+                            .padding(horizontal = 18.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier
+                                .size(21.dp)
+                                .clip(CircleShape)
+                                .background(if (checked) c.accent else Color.Transparent)
+                                .border(1.4.dp, if (checked) c.accent else c.pillBorder, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (checked) DsIcon(IconKind.Check, size = 13.dp, tint = Color.White, stroke = 2.2f)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                e.title.ifBlank { "新对话" },
+                                style = DsType.body.copy(color = c.text, fontSize = 14.5.sp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "${e.messageCount} 条消息 · ${dateFmt.format(java.util.Date(e.updatedAt))}",
+                                style = DsType.label.copy(color = c.textTertiary, fontSize = 11.5.sp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(c.divider)
+            )
+
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onCancel) {
+                    Text("取消", style = DsType.body.copy(color = c.textSecondary, fontSize = 14.5.sp))
+                }
+                TextButton(onClick = onConfirm, enabled = selected.isNotEmpty()) {
+                    Text(
+                        if (selected.isEmpty()) "导入" else "导入 ${selected.size} 个",
+                        style = DsType.body.copy(
+                            color = if (selected.isEmpty()) c.textTertiary else c.accent,
+                            fontSize = 14.5.sp
+                        )
+                    )
+                }
             }
         }
     }

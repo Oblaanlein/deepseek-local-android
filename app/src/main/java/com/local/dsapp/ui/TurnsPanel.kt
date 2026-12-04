@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -31,10 +32,12 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,22 +52,46 @@ import com.local.dsapp.data.Session
  * 右侧「对话轮次」栏：列出每一轮提问。
  * 点一条跳转；右侧「…」里可以修改这一轮、重新生成回答、删除这一轮。
  * 有多个分支时，在问题下面显示「问题 2/3」「回答 1/2」这样的标记。
+ *
+ * 打开时自动定位到当前正看着的那一轮；右上角「多选」可以批量删轮次。
  */
 @Composable
 fun TurnsPanel(
     visible: Boolean,
     chain: List<Msg>,
     session: Session?,
+    anchorIndex: Int,
     onClose: () -> Unit,
     onJump: (Int) -> Unit,
     onEdit: (String) -> Unit,
     onRegenerate: (String) -> Unit,
-    onDeleteRound: (String) -> Unit
+    onDeleteRound: (String) -> Unit,
+    onDeleteRounds: (Collection<String>) -> Unit
 ) {
     val c = LocalDsColors.current
     var pendingDelete by remember { mutableStateOf<Msg?>(null) }
+    var multi by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmBatch by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
 
     val rounds = chain.mapIndexedNotNull { i, m -> if (m.isUser) i to m else null }
+
+    // 打开面板时定位到「当前屏上第一轮」：长对话里不用自己找位置
+    LaunchedEffect(visible, anchorIndex, rounds.size) {
+        if (!visible || rounds.isEmpty()) return@LaunchedEffect
+        val idx = rounds.indexOfLast { it.first <= anchorIndex }.coerceAtLeast(0)
+        withFrameNanos { }
+        listState.scrollToItem(idx)
+    }
+
+    // 关闭时退出多选，避免下次打开还残留勾选
+    LaunchedEffect(visible) {
+        if (!visible) {
+            multi = false
+            selected = emptySet()
+        }
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -96,13 +123,26 @@ fun TurnsPanel(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "对话轮次",
+                            if (multi) "已选 ${selected.size} 轮" else "对话轮次",
                             style = DsType.title.copy(color = c.text, fontSize = 17.sp)
                         )
                         Text(
-                            "共 ${rounds.size} 轮",
+                            if (multi) "点条目勾选，可批量删除" else "共 ${rounds.size} 轮",
                             style = DsType.label.copy(color = c.textSecondary, fontSize = 12.5.sp)
                         )
+                    }
+                    if (!multi) {
+                        Box(
+                            Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(c.surfaceAlt)
+                                .clickable { multi = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            DsIcon(IconKind.Sliders, size = 15.dp, tint = c.text, stroke = 1.7f)
+                        }
+                        Spacer(Modifier.width(8.dp))
                     }
                     Box(
                         Modifier
@@ -132,7 +172,7 @@ fun TurnsPanel(
                     )
                 }
 
-                LazyColumn(Modifier.fillMaxSize()) {
+                LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
                     itemsIndexed(rounds, key = { _, item -> item.second.id }) { ordinal, item ->
                         val chainIndex = item.first
                         val question = item.second
@@ -151,13 +191,62 @@ fun TurnsPanel(
                                 val ai = answerSibs.indexOfFirst { it.id == answer.id }
                                 "${ai + 1}/${answerSibs.size}"
                             } else null,
+                            multi = multi,
+                            checked = question.id in selected,
                             onJump = { onJump(chainIndex) },
+                            onToggle = {
+                                selected = if (question.id in selected) {
+                                    selected - question.id
+                                } else {
+                                    selected + question.id
+                                }
+                            },
                             onEdit = { onEdit(question.id) },
                             onRegenerate = { answer?.let { onRegenerate(it.id) } },
                             onDelete = { pendingDelete = question }
                         )
                     }
                     item { Spacer(Modifier.height(12.dp)) }
+                }
+
+                if (multi) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(c.divider)
+                    )
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (selected.size == rounds.size) "全不选" else "全选",
+                            style = DsType.body.copy(color = c.text, fontSize = 14.5.sp),
+                            modifier = Modifier
+                                .clickable {
+                                    selected = if (selected.size == rounds.size) {
+                                        emptySet()
+                                    } else {
+                                        rounds.map { it.second.id }.toSet()
+                                    }
+                                }
+                                .padding(vertical = 6.dp, horizontal = 4.dp)
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            "删除 ${selected.size} 轮",
+                            style = DsType.body.copy(
+                                color = if (selected.isEmpty()) c.textTertiary else c.danger,
+                                fontSize = 14.5.sp
+                            ),
+                            modifier = Modifier
+                                .clickable(enabled = selected.isNotEmpty()) { confirmBatch = true }
+                                .padding(vertical = 6.dp, horizontal = 4.dp)
+                        )
+                    }
                 }
             }
         }
@@ -187,6 +276,35 @@ fun TurnsPanel(
             }
         )
     }
+
+    if (confirmBatch) {
+        AlertDialog(
+            onDismissRequest = { confirmBatch = false },
+            containerColor = c.surface,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Text("删除 ${selected.size} 轮？", style = DsType.title.copy(color = c.text, fontSize = 16.sp))
+            },
+            text = {
+                Text(
+                    "这几轮的提问和回答会一起删除，后面的轮次会自动接上。",
+                    style = DsType.body.copy(color = c.textSecondary, fontSize = 14.sp)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteRounds(selected)
+                    confirmBatch = false
+                    multi = false
+                    selected = emptySet()
+                    onClose()
+                }) { Text("删除", color = c.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBatch = false }) { Text("取消") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -195,7 +313,10 @@ private fun TurnRow(
     question: String,
     questionBranch: String?,
     answerBranch: String?,
+    multi: Boolean,
+    checked: Boolean,
     onJump: () -> Unit,
+    onToggle: () -> Unit,
     onEdit: () -> Unit,
     onRegenerate: () -> Unit,
     onDelete: () -> Unit
@@ -207,7 +328,7 @@ private fun TurnRow(
         Row(
             Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onJump)
+                .clickable(onClick = if (multi) onToggle else onJump)
                 .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.Top
         ) {
@@ -256,13 +377,28 @@ private fun TurnRow(
                     }
                 }
             }
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { menu = true }
-                    .padding(6.dp)
-            ) {
-                DsIcon(IconKind.More, size = 16.dp, tint = c.textTertiary, stroke = 1.5f)
+
+            if (multi) {
+                Box(
+                    Modifier
+                        .padding(start = 4.dp, top = 2.dp)
+                        .size(21.dp)
+                        .clip(CircleShape)
+                        .background(if (checked) c.accent else Color.Transparent)
+                        .border(1.4.dp, if (checked) c.accent else c.pillBorder, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (checked) DsIcon(IconKind.Check, size = 13.dp, tint = Color.White, stroke = 2.2f)
+                }
+            } else {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { menu = true }
+                        .padding(6.dp)
+                ) {
+                    DsIcon(IconKind.More, size = 16.dp, tint = c.textTertiary, stroke = 1.5f)
+                }
             }
         }
 

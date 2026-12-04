@@ -39,6 +39,14 @@ object Backup {
         val firstError: String?
     )
 
+    /** 勾选列表用的摘要。只读 chat_session_index.json，不解析会话本体 */
+    data class Entry(
+        val id: String,
+        val title: String,
+        val messageCount: Int,
+        val updatedAt: Long
+    )
+
     /* ------------------------------------------------------------ 导出 */
 
     fun exportZip(sessions: List<Session>): ByteArray {
@@ -152,7 +160,11 @@ object Backup {
      * 一个条目都读不到（表现为「压缩包里没有找到会话」）。
      * ZipFile 走中央目录，对这种格式没问题。
      */
-    fun importZipFile(file: File, onProgress: (Int, Int) -> Unit = { _, _ -> }): Result {
+    fun importZipFile(
+        file: File,
+        only: Set<String>? = null,
+        onProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): Result {
         val sessions = ArrayList<Session>()
         var failed = 0
         var firstError: String? = null
@@ -182,9 +194,10 @@ object Backup {
                 try {
                     val text = zip.getInputStream(zip.getEntry(name)).use { readText(it) }
                     val s = sessionFromArchive(JSONObject(text))
-                    if (s != null) {
+                    // only 为 null 表示全导入；否则按会话真实 id 过滤（文件名不可靠时也不会误导）
+                    if (s != null && (only == null || s.id in only)) {
                         sessions.add(s)
-                    } else {
+                    } else if (s == null) {
                         failed++
                         if (firstError == null) {
                             firstError = "会话为空：" + name.substringAfterLast('/')
@@ -202,9 +215,51 @@ object Backup {
         }
 
         if (sessions.isEmpty()) {
-            throw IllegalStateException(firstError ?: "压缩包里没有解析出任何会话")
+            throw IllegalStateException(
+                firstError ?: if (only != null) "选中的对话都没能解析出来" else "压缩包里没有解析出任何会话"
+            )
         }
         return Result(sessions, failed, firstError)
+    }
+
+    /**
+     * 读出勾选列表（只读 chat_session_index.json，几十 MB 的备份也很快）。
+     * 没有索引时退回逐个解析会话拿标题——慢，但只在非官方格式的包上发生。
+     */
+    fun listEntries(file: File): List<Entry> {
+        ZipFile(file).use { zip ->
+            val indexEntry = zip.getEntry(INDEX)
+            if (indexEntry != null) {
+                val text = zip.getInputStream(indexEntry).use { readText(it) }
+                val arr = runCatching { JSONArray(text) }.getOrNull()
+                if (arr != null && arr.length() > 0) {
+                    val out = ArrayList<Entry>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val id = o.optString("id")
+                        if (id.isBlank()) continue
+                        out.add(
+                            Entry(
+                                id = id,
+                                title = if (o.isNull("title")) "" else o.optString("title"),
+                                messageCount = o.optInt("message_count"),
+                                updatedAt = parseIso(o.optString("updated_at"))
+                            )
+                        )
+                    }
+                    if (out.isNotEmpty()) return out
+                }
+            }
+
+            val names = java.util.Collections.list(zip.entries()).map { it.name }
+                .filter { isSessionEntry(it) }
+            return names.mapNotNull { name ->
+                runCatching {
+                    val text = zip.getInputStream(zip.getEntry(name)).use { readText(it) }
+                    sessionFromArchive(JSONObject(text))
+                }.getOrNull()?.let { Entry(it.id, it.title, it.messages.size, it.updatedAt) }
+            }
+        }
     }
 
     private fun isSessionEntry(name: String): Boolean =

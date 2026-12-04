@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -76,6 +77,7 @@ fun ChatScreen(
     onToast: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onDeleteRound: (String) -> Unit,
+    onDeleteRounds: (Collection<String>) -> Unit,
     onToggleAttach: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onAddUri: (android.net.Uri, String?, String?, Boolean) -> Unit
@@ -93,7 +95,14 @@ fun ChatScreen(
     val listState = rememberLazyListState()
 
     var turnsOpen by remember { mutableStateOf(false) }
+    // 打开轮次栏时记下当前看到的位置，让面板自动定位到这一轮
+    var turnsAnchor by remember { mutableStateOf(0) }
     var jumpTarget by remember { mutableStateOf<Int?>(null) }
+
+    val openTurns: () -> Unit = {
+        turnsAnchor = listState.firstVisibleItemIndex
+        turnsOpen = true
+    }
 
     val scope = rememberCoroutineScope()
     LaunchedEffect(jumpTarget) {
@@ -123,7 +132,7 @@ fun ChatScreen(
                 title = state.active?.title.orEmpty(),
                 onTitleDoubleTap = { scope.launch { listState.scrollToItem(0) } },
                 onMenu = onMenu,
-                onTurns = { turnsOpen = true },
+                onTurns = openTurns,
                 onNewChat = onNewChat
             )
 
@@ -139,7 +148,7 @@ fun ChatScreen(
                             onDragEnd = {
                                 when {
                                     acc > 240f -> onMenu()
-                                    acc < -240f -> turnsOpen = true
+                                    acc < -240f -> openTurns()
                                 }
                             }
                         )
@@ -203,6 +212,7 @@ fun ChatScreen(
             visible = turnsOpen,
             chain = chain,
             session = state.active,
+            anchorIndex = turnsAnchor,
             onClose = { turnsOpen = false },
             onJump = { idx ->
                 jumpTarget = idx
@@ -216,7 +226,8 @@ fun ChatScreen(
                 turnsOpen = false
                 onRegenerate(id)
             },
-            onDeleteRound = onDeleteRound
+            onDeleteRound = onDeleteRound,
+            onDeleteRounds = onDeleteRounds
         )
     }
 }
@@ -348,13 +359,47 @@ private fun MessageList(
     onToast: (String) -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
+    val c = LocalDsColors.current
     val scope = rememberCoroutineScope()
     val lastLen = chain.lastOrNull()?.let { it.plainText.length + it.thinkingText.length } ?: 0
 
-    // 跟随模式：只有用户本来就停在底部时才自动滚；手动往上翻就停止跟随，
-    // 翻回底部再自动恢复。否则流式输出期间会被一直拽回末尾，没法往下看。
+    // 跟随模式：只有「用户自己停在底部」时才自动滚。
+    // 手指一碰屏幕立刻退出跟随（流式输出期间也能自由上下翻），滚回底部才恢复。
     var follow by remember { mutableStateOf(true) }
-    var programmatic by remember { mutableStateOf(false) }
+    var atBottom by remember { mutableStateOf(true) }
+    val dragged by listState.interactionSource.collectIsDraggedAsState()
+
+    fun atBottomNow(): Boolean {
+        val info = listState.layoutInfo
+        val last = info.visibleItemsInfo.lastOrNull() ?: return true
+        return last.index == info.totalItemsCount - 1 &&
+            last.offset + last.size <= info.viewportEndOffset + 8
+    }
+
+    LaunchedEffect(dragged) {
+        follow = if (dragged) false else atBottomNow()
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow { atBottomNow() }.collect { atBottom = it }
+    }
+
+    // 惯性滑动停下后如果已经到底，恢复跟随
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling && atBottomNow()) follow = true
+        }
+    }
+
+    fun toBottom() {
+        scope.launch {
+            if (chain.isEmpty()) return@launch
+            listState.scrollToItem(chain.lastIndex)
+            var guard = 0
+            while (listState.canScrollForward && guard++ < 40) listState.scrollBy(8_000f)
+            follow = true
+        }
+    }
 
     var lastSize by remember { mutableStateOf(0) }
     LaunchedEffect(chain.size, lastLen) {
@@ -364,24 +409,12 @@ private fun MessageList(
         lastSize = chain.size
         if (chain.isEmpty() || !follow) return@LaunchedEffect
         if (!grew && !state.streaming) return@LaunchedEffect
-        programmatic = true
         listState.scrollToItem(chain.lastIndex)
         // scrollToItem 会把最后一条对齐到顶部；再滚一大截由框架钳到底，才是真正贴底
         listState.scrollBy(20_000f)
-        programmatic = false
     }
 
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-            if (scrolling || programmatic) return@collect
-            val info = listState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()
-            follow = last != null &&
-                last.index == info.totalItemsCount - 1 &&
-                last.offset + last.size <= info.viewportEndOffset + 8
-        }
-    }
-
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -420,6 +453,29 @@ private fun MessageList(
                 voice = state.voice,
                 autoCollapseLong = state.autoCollapseLong
             )
+        }
+    }
+
+        // 右下角「回到底部」：官方也有这个圆形下箭头。
+        // 只在用户自己翻上去了（脱离跟随）且不在底部时出现，跟随中不显示，避免流式输出时闪烁
+        if (!atBottom && !follow && chain.isNotEmpty()) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 8.dp, bottom = 8.dp)
+                    .size(38.dp)
+                    .shadow(3.dp, CircleShape)
+                    .background(c.surface, CircleShape)
+                    .border(1.dp, c.divider, CircleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { toBottom() }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                DsIcon(IconKind.ChevronDown, size = 19.dp, tint = c.text, stroke = 1.9f)
+            }
         }
     }
 }
