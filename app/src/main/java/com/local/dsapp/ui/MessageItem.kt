@@ -73,7 +73,7 @@ fun MessageItem(
     voice: String,
     autoCollapseLong: Boolean,
     onEditReply: (String, String) -> Unit,
-    onPreviewAttachment: (com.local.dsapp.data.Attachment) -> Unit
+    onPreviewAttachment: (List<com.local.dsapp.data.Attachment>, Int) -> Unit
 ) {
     if (msg.isUser) {
         UserMessage(msg, siblings, autoCollapseLong, onSwitchBranch, onEdit, onToast, onPreviewAttachment)
@@ -153,7 +153,7 @@ private fun UserMessage(
     onSwitchBranch: (Int) -> Unit,
     onEdit: () -> Unit,
     onToast: (String) -> Unit,
-    onPreviewAttachment: (com.local.dsapp.data.Attachment) -> Unit
+    onPreviewAttachment: (List<com.local.dsapp.data.Attachment>, Int) -> Unit
 ) {
     val c = LocalDsColors.current
     var menu by remember { mutableStateOf(false) }
@@ -194,12 +194,12 @@ private fun UserMessage(
                                 .padding(bottom = if (msg.text.isBlank()) 0.dp else 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            msg.attachments.forEach { a ->
-                                // 点图片/文件是「预览」，长按才出消息菜单（和点文字进修改区分开）
+                            msg.attachments.forEachIndexed { index, a ->
+                                // 点图片/文件是「预览」（多张可左右滑），长按才出消息菜单
                                 val tap = Modifier.combinedClickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
-                                    onClick = { onPreviewAttachment(a) },
+                                    onClick = { onPreviewAttachment(msg.attachments, index) },
                                     onLongClick = { menu = true }
                                 )
                                 if (a.isImage) {
@@ -230,29 +230,37 @@ private fun UserMessage(
                                         }
                                     }
                                 } else {
+                                    // 文件卡片：类型徽标 + 文件名 + 「TXT 30.15KB」
+                                    val ext = attachmentExt(a)
                                     Row(
                                         Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Color(0x14000000))
+                                            .widthIn(max = 250.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(c.surface)
+                                            .border(1.dp, c.divider, RoundedCornerShape(12.dp))
                                             .then(tap)
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                            .padding(horizontal = 10.dp, vertical = 9.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        DsIcon(
-                                            IconKind.File,
-                                            size = 15.dp,
-                                            tint = c.textSecondary,
-                                            stroke = 1.5f
-                                        )
-                                        Spacer(Modifier.width(5.dp))
-                                        Text(
-                                            a.name,
-                                            style = DsType.label.copy(
-                                                color = c.textSecondary,
-                                                fontSize = 11.5.sp
-                                            ),
-                                            maxLines = 1
-                                        )
+                                        FileBadge(ext, 34.dp)
+                                        Spacer(Modifier.width(10.dp))
+                                        Column {
+                                            Text(
+                                                a.name,
+                                                style = DsType.body.copy(color = c.text, fontSize = 13.sp),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                listOf(ext.uppercase(), fmtSize(a.size))
+                                                    .filter { it.isNotBlank() }
+                                                    .joinToString(" "),
+                                                style = DsType.label.copy(
+                                                    color = c.textTertiary,
+                                                    fontSize = 11.sp
+                                                )
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -384,7 +392,7 @@ private fun AssistantMessage(
     apiKey: String,
     voice: String,
     onEditReply: (String, String) -> Unit,
-    onPreviewAttachment: (com.local.dsapp.data.Attachment) -> Unit
+    onPreviewAttachment: (List<com.local.dsapp.data.Attachment>, Int) -> Unit
 ) {
     val c = LocalDsColors.current
     val thinking = msg.thinkingText

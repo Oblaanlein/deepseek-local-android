@@ -11,6 +11,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -94,15 +95,17 @@ fun InputCard(
     }
 
     /* ---------------- 相册 / 文件 ---------------- */
+    // 系统选择器直接用「可多选」的入口：选一张就是单选，选多张就是多选，
+    // 每张图右上角都有勾选圆圈（系统自带，长按也能进多选）
     val galleryLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        uri?.let { onAddUri(it, null, ctx.contentResolver.getType(it), true) }
+        ActivityResultContracts.PickMultipleVisualMedia(10)
+    ) { uris ->
+        uris.forEach { onAddUri(it, null, ctx.contentResolver.getType(it), true) }
     }
     val fileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        uri?.let { onAddUri(it, null, ctx.contentResolver.getType(it), false) }
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        uris.forEach { onAddUri(it, null, ctx.contentResolver.getType(it), false) }
     }
 
     /* ---------------- 语音输入 ---------------- */
@@ -305,23 +308,30 @@ fun InputCard(
                     .padding(top = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AttachAction("拍照", IconKind.Camera, Modifier.weight(1f)) {
-                    val dir = File(ctx.cacheDir, "camera").apply { mkdirs() }
-                    val f = File(dir, "cap_${System.currentTimeMillis()}.jpg")
-                    val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
-                    camUri = uri
-                    camLauncher.launch(uri)
-                }
-                AttachAction("相册", IconKind.Image, Modifier.weight(1f)) {
-                    galleryLauncher.launch(
-                        androidx.activity.result.PickVisualMediaRequest(
-                            ActivityResultContracts.PickVisualMedia.ImageOnly
+                AttachAction(
+                    "拍照", IconKind.Camera, Modifier.weight(1f),
+                    onClick = {
+                        val dir = File(ctx.cacheDir, "camera").apply { mkdirs() }
+                        val f = File(dir, "cap_${System.currentTimeMillis()}.jpg")
+                        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
+                        camUri = uri
+                        camLauncher.launch(uri)
+                    }
+                )
+                AttachAction(
+                    "相册", IconKind.Image, Modifier.weight(1f),
+                    onClick = {
+                        galleryLauncher.launch(
+                            androidx.activity.result.PickVisualMediaRequest(
+                                ActivityResultContracts.PickVisualMedia.ImageOnly
+                            )
                         )
-                    )
-                }
-                AttachAction("文件", IconKind.File, Modifier.weight(1f)) {
-                    fileLauncher.launch(arrayOf("*/*"))
-                }
+                    }
+                )
+                AttachAction(
+                    "文件", IconKind.File, Modifier.weight(1f),
+                    onClick = { fileLauncher.launch(arrayOf("*/*")) }
+                )
             }
         }
 
@@ -357,6 +367,7 @@ private fun AttachmentChip(a: Attachment, onRemove: () -> Unit) {
                 modifier = Modifier.size(64.dp)
             )
         } else {
+            // 待发送的文件也用彩色类型徽标，和消息里一致
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -364,13 +375,11 @@ private fun AttachmentChip(a: Attachment, onRemove: () -> Unit) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                DsIcon(
-                    if (a.isImage) IconKind.Image else IconKind.File,
-                    size = 20.dp,
-                    tint = c.textSecondary,
-                    stroke = 1.5f
+                FileBadge(
+                    if (a.isImage) "img" else attachmentExt(a),
+                    30.dp
                 )
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     a.name,
                     style = DsType.label.copy(color = c.textSecondary, fontSize = 9.sp),
@@ -399,7 +408,8 @@ private fun AttachAction(
     label: String,
     icon: IconKind,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {}
 ) {
     val c = LocalDsColors.current
     Column(
@@ -407,7 +417,7 @@ private fun AttachAction(
             .height(72.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(c.surfaceAlt)
-            .clickable(onClick = onClick),
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {

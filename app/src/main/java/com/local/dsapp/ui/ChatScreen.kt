@@ -113,8 +113,8 @@ fun ChatScreen(
     // 打开轮次栏时记下当前看到的位置，让面板自动定位到这一轮
     var turnsAnchor by remember { mutableStateOf(0) }
     var jumpTarget by remember { mutableStateOf<Int?>(null) }
-    // 点图片/文件先预览，长按才出菜单；预览里可以下载或分享到别的对话
-    var previewAtt by remember { mutableStateOf<Attachment?>(null) }
+    // 点图片/文件先预览（多张可左右滑），长按才出菜单；预览里可以下载或分享到别的对话
+    var previewSet by remember { mutableStateOf<Pair<List<Attachment>, Int>?>(null) }
     var shareAtt by remember { mutableStateOf<Attachment?>(null) }
 
     val openTurns: () -> Unit = {
@@ -179,7 +179,7 @@ fun ChatScreen(
                         state, chain, siblingMap, listState,
                         onRegenerate, onEdit, onSwitchBranch, onToast, onOpenUrl,
                         onEditReply = onEditReply,
-                        onPreviewAttachment = { previewAtt = it }
+                        onPreviewAttachment = { list, idx -> previewSet = list to idx }
                     )
                 }
             }
@@ -251,15 +251,15 @@ fun ChatScreen(
             onDeleteRounds = onDeleteRounds
         )
 
-        previewAtt?.let { a ->
+        previewSet?.let { (list, idx) ->
             AttachmentPreviewDialog(
-                attachment = a,
-                onClose = { previewAtt = null },
-                onShare = {
+                items = list,
+                startIndex = idx,
+                onClose = { previewSet = null },
+                onShare = { a ->
                     shareAtt = a
-                    previewAtt = null
-                },
-                onToast = onToast
+                    previewSet = null
+                }
             )
         }
 
@@ -403,13 +403,12 @@ private fun MessageList(
     onToast: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onEditReply: (String, String) -> Unit,
-    onPreviewAttachment: (Attachment) -> Unit
+    onPreviewAttachment: (List<Attachment>, Int) -> Unit
 ) {
     val c = LocalDsColors.current
     val scope = rememberCoroutineScope()
     val lastLen = chain.lastOrNull()?.let { it.plainText.length + it.thinkingText.length } ?: 0
     val sessionId = state.active?.id
-
     // 跟随模式：只有「用户自己停在底部」时才自动滚。
     // 手指一碰屏幕立刻退出跟随（流式输出期间也能自由上下翻），滚回底部才恢复。
     var follow by remember { mutableStateOf(true) }
@@ -471,7 +470,6 @@ private fun MessageList(
         }
     }
 
-    var lastSize by remember { mutableStateOf(0) }
     // 刚切过会话时不要按「新增消息」逻辑自动滚，位置由上面的 ScrollMemo 决定
     var lastSession by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(chain.size, lastLen, sessionId) {
@@ -479,12 +477,9 @@ private fun MessageList(
             lastSession = sessionId
             return@LaunchedEffect
         }
-        // 只在「流式输出中」或「新增了消息」时自动滚；
-        // 切换分支（条数不变、非流式）不滚，否则会突然跳一下
-        val grew = chain.size != lastSize
-        lastSize = chain.size
-        if (chain.isEmpty() || !follow) return@LaunchedEffect
-        if (!grew && !state.streaming) return@LaunchedEffect
+        // 只在流式输出期间跟底。切换分支会让可见链长度变化，
+        // 以前用「条数变多」判断新增消息，结果切到别的分支就被当成新增、一路滚到对话末尾
+        if (chain.isEmpty() || !follow || !state.streaming) return@LaunchedEffect
         listState.scrollToItem(chain.lastIndex)
         // scrollToItem 会把最后一条对齐到顶部；再滚一大截由框架钳到底，才是真正贴底
         listState.scrollBy(20_000f)
@@ -511,30 +506,23 @@ private fun MessageList(
                 onEdit = { onEdit(msg.id) },
                 onSwitchBranch = { delta ->
                     val idx = chain.indexOfFirst { it.id == msg.id }
-                    // 切换前把视口锚点记下来：回答长短不同，光按「溢出量」补滚会把视口一路推到底
-                    val anchorIndex = listState.firstVisibleItemIndex
-                    val anchorOffset = listState.firstVisibleItemScrollOffset
                     onSwitchBranch(msg.id, delta)
                     if (idx >= 0) {
                         scope.launch {
+                            // 等新内容测量完再对齐，否则拿到的是旧高度
                             withFrameNanos { }
-                            // 先把视口恢复到切换前的位置
-                            if (listState.firstVisibleItemIndex != anchorIndex ||
-                                listState.firstVisibleItemScrollOffset != anchorOffset
-                            ) {
-                                listState.scrollToItem(anchorIndex, anchorOffset)
-                            }
                             withFrameNanos { }
                             val info = listState.layoutInfo
                             val item = info.visibleItemsInfo.firstOrNull { it.index == idx }
                                 ?: return@launch
-                            val overflow =
+                            // 让本条回复的最底边贴住输入框上缘：
+                            // 下面那行分页器就停在原地，可以一直点下去
+                            val align =
                                 (item.offset + item.size - info.viewportEndOffset).toFloat()
-                            // 只把「刚掉到屏幕下方一点」的分页按钮拉回来；
-                            // 回答比屏幕还高时绝不整段滚到底（那样第二次切换就跑到最末尾了）
-                            if (overflow in 1f..(160f * density)) {
-                                listState.scrollBy(overflow)
-                            }
+                            // 下面还有消息时再往下滚一点，露出下一条的顶边，提示「后面还有」
+                            val peek = if (idx < chain.lastIndex) 48f * density else 0f
+                            val delta2 = align + peek
+                            if (delta2 != 0f) listState.scrollBy(delta2)
                         }
                     }
                 },

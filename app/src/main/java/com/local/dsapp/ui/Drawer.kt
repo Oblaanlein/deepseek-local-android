@@ -77,6 +77,9 @@ fun HistoryDrawer(
 ) {
     val c = LocalDsColors.current
     var query by remember { mutableStateOf("") }
+    // 删除前先确认：单个会话 / 批量各一个
+    var pendingDelete by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var confirmBatch by remember { mutableStateOf(false) }
 
     AnimatedVisibility(
         visible = visible,
@@ -125,12 +128,18 @@ fun HistoryDrawer(
                             }
                         }
                     } else {
-                        SessionList(sessions, activeId, onOpen, onDelete, onRename, onPin, onStartSelecting)
+                        SessionList(
+                            sessions, activeId, onOpen,
+                            onDelete = { id ->
+                                pendingDelete = id to (sessions.firstOrNull { it.id == id }?.title.orEmpty())
+                            },
+                            onRename, onPin, onStartSelecting
+                        )
                     }
                 }
 
                 if (selecting) {
-                    SelectBar(onPinSelected, onDeleteSelected)
+                    SelectBar(onPinSelected, onDelete = { confirmBatch = true })
                 } else {
                     // 底部：齿轮 + 设置（本地版没有账号体系）
                     Row(
@@ -152,6 +161,59 @@ fun HistoryDrawer(
                 }
             }
         }
+    }
+
+    pendingDelete?.let { (id, title) ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = c.surface,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("删除这个对话？", style = DsType.title.copy(color = c.text, fontSize = 16.sp)) },
+            text = {
+                Text(
+                    "「${title.ifBlank { "新对话" }}」会被删除，无法恢复。",
+                    style = DsType.body.copy(color = c.textSecondary, fontSize = 14.sp)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDelete(id)
+                    pendingDelete = null
+                }) { Text("删除", color = c.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+            }
+        )
+    }
+
+    if (confirmBatch) {
+        AlertDialog(
+            onDismissRequest = { confirmBatch = false },
+            containerColor = c.surface,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Text(
+                    "删除 ${selectedIds.size} 个对话？",
+                    style = DsType.title.copy(color = c.text, fontSize = 16.sp)
+                )
+            },
+            text = {
+                Text(
+                    "这些对话会被删除，无法恢复。",
+                    style = DsType.body.copy(color = c.textSecondary, fontSize = 14.sp)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmBatch = false
+                    onDeleteSelected()
+                }) { Text("删除", color = c.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBatch = false }) { Text("取消") }
+            }
+        )
     }
 }
 

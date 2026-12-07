@@ -9,6 +9,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -40,18 +42,25 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.local.dsapp.data.Msg
 import com.local.dsapp.data.Session
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 /**
  * 右侧「对话轮次」栏：列出每一轮提问。
@@ -82,7 +91,7 @@ fun TurnsPanel(
 
     val rounds = chain.mapIndexedNotNull { i, m -> if (m.isUser) i to m else null }
 
-    // 打开面板时定位到「当前屏上第一轮」，并把它亮一下，告诉用户自己在哪
+    // 打开面板时定位到「当前屏上第一轮」，并一直亮着，方便随时知道自己在哪
     var highlight by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(visible, anchorIndex, rounds.size) {
         if (!visible || rounds.isEmpty()) return@LaunchedEffect
@@ -90,8 +99,6 @@ fun TurnsPanel(
         withFrameNanos { }
         listState.scrollToItem(idx)
         highlight = idx
-        delay(1500)
-        highlight = null
     }
 
     // 关闭时退出多选，避免下次打开还残留勾选
@@ -439,40 +446,98 @@ private fun TurnRow(
     }
 }
 
-/** 细滚动条：只有内容超出一屏才画，宽度 3dp，贴在面板右边缘 */
+/**
+ * 右侧滚动条：整条右边缘（22dp 宽）都能拖，滑块 8dp 带一条亮线当把手。
+ * 手势检测不随条目数重建（pointerInput(Unit) + rememberUpdatedState），
+ * 否则拖动过程中可见条目一变，手势就被重置，手感发涩。
+ */
 @Composable
 private fun PanelScrollBar(state: androidx.compose.foundation.lazy.LazyListState) {
     val c = LocalDsColors.current
-    val geom by remember {
-        derivedStateOf {
-            val info = state.layoutInfo
-            val vis = info.visibleItemsInfo
-            if (info.totalItemsCount <= 0 || vis.isEmpty() || vis.size >= info.totalItemsCount) {
-                null
-            } else {
-                val first = vis.first()
-                val span = (info.totalItemsCount - vis.size).coerceAtLeast(1)
-                val frac = (first.index + first.offset.toFloat() / first.size.coerceAtLeast(1)) / span
-                val ratio = vis.size.toFloat() / info.totalItemsCount
-                frac.coerceIn(0f, 1f) to ratio.coerceIn(0.08f, 1f)
-            }
+    val info by remember { derivedStateOf { state.layoutInfo } }
+    val total = info.totalItemsCount
+    val visible = info.visibleItemsInfo
+    if (total <= 0 || visible.isEmpty() || visible.size >= total) return
+
+    val first = visible.first()
+    val span = (total - visible.size).coerceAtLeast(1)
+    val frac = ((first.index + first.offset.toFloat() / first.size.coerceAtLeast(1)) / span)
+        .coerceIn(0f, 1f)
+    val ratio = (visible.size.toFloat() / total).coerceIn(0.12f, 1f)
+
+    // 拖动目标（0..1），用 collectLatest 消费：新的拖动会取消上一次，不会排成队
+    var target by remember { mutableStateOf<Float?>(null) }
+    var dragging by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state) {
+        snapshotFlow { target }.collectLatest { t ->
+            if (t == null) return@collectLatest
+            val li = state.layoutInfo
+            val tot = li.totalItemsCount
+            val vis = li.visibleItemsInfo
+            if (tot <= 0 || vis.isEmpty()) return@collectLatest
+            val sp = (tot - vis.size).coerceAtLeast(1)
+            val pos = (t * sp).coerceIn(0f, sp.toFloat())
+            val idx = pos.toInt().coerceIn(0, tot - 1)
+            val sub = pos - idx
+            val avg = vis.sumOf { it.size } / vis.size
+            // 带条目内偏移，滑块移动才跟手（只按条目跳会一格一格顿）
+            state.scrollToItem(idx, (sub * avg).toInt())
         }
     }
-    val g = geom ?: return
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
         val track = maxHeight
-        val thumb = (track * g.second).coerceAtLeast(28.dp)
-        val y = (track - thumb) * g.first
+        val thumbH = (track * ratio).coerceAtLeast(48.dp)
+        val travel = track - thumbH
+        val thumbY = travel * frac
+        val trackPx = with(density) { track.toPx() }
+        val thumbPx = with(density) { thumbH.toPx() }
+        val seek = rememberUpdatedState<(Float) -> Unit> { y ->
+            target = ((y - thumbPx / 2f) / (trackPx - thumbPx).coerceAtLeast(1f)).coerceIn(0f, 1f)
+        }
+
         Box(
             Modifier
                 .align(Alignment.TopEnd)
-                .padding(end = 3.dp)
-                .offset(y = y)
-                .width(3.dp)
-                .height(thumb)
-                .clip(RoundedCornerShape(2.dp))
-                .background(c.textTertiary.copy(alpha = 0.45f))
-        )
+                .fillMaxHeight()
+                .width(22.dp)
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { dragging = true },
+                        onDragEnd = { dragging = false },
+                        onDragCancel = { dragging = false }
+                    ) { change, _ ->
+                        change.consume()
+                        seek.value(change.position.y)
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures { off -> seek.value(off.y) }
+                }
+        ) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 5.dp)
+                    .offset(y = thumbY)
+                    .width(if (dragging) 10.dp else 8.dp)
+                    .height(thumbH)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(c.textSecondary.copy(alpha = if (dragging) 0.8f else 0.5f)),
+                contentAlignment = Alignment.Center
+            ) {
+                // 把手中间那条亮线，一眼能看出是能拖的
+                Box(
+                    Modifier
+                        .width(2.dp)
+                        .height((thumbH.value * 0.4f).coerceIn(12f, 32f).dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(Color.White.copy(alpha = 0.6f))
+                )
+            }
+        }
     }
 }
 

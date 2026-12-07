@@ -482,20 +482,33 @@ private fun TableBlock(t: Md.Table, colors: DsColors) {
             (dp + 32f).coerceIn(100f, 320f).dp
         }
     }
-    val totalWidth = widths.fold(0.dp) { acc, d -> acc + d }
+    // 竖线也占宽度：cols-1 条 1dp
+    val totalWidth = widths.fold(0.dp) { acc, d -> acc + d } + (cols - 1).coerceAtLeast(0).dp
+    val vLine = colors.divider
+
+    @Composable
+    fun VLine() {
+        Box(
+            Modifier
+                .width(1.dp)
+                .fillMaxHeight()
+                .background(vLine)
+        )
+    }
 
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         Column(Modifier.width(totalWidth)) {
-            Row {
+            Row(Modifier.height(IntrinsicSize.Min)) {
                 t.header.forEachIndexed { c, cell ->
+                    if (c > 0) VLine()
                     RichTextView(
                         inline(cell, colors),
                         cellStyle.copy(fontWeight = FontWeight.Medium, color = colors.text),
                         modifier = Modifier
                             .width(widths.getOrElse(c) { 100.dp })
                             .padding(
-                                start = if (c == 0) 0.dp else 16.dp,
-                                end = if (c == cols - 1) 0.dp else 16.dp,
+                                start = if (c == 0) 0.dp else 12.dp,
+                                end = if (c == cols - 1) 0.dp else 12.dp,
                                 top = 10.dp,
                                 bottom = 10.dp
                             )
@@ -509,16 +522,17 @@ private fun TableBlock(t: Md.Table, colors: DsColors) {
                     .background(colors.divider)
             )
             t.rows.forEach { row ->
-                Row {
+                Row(Modifier.height(IntrinsicSize.Min)) {
                     (0 until cols).forEach { c ->
+                        if (c > 0) VLine()
                         RichTextView(
                             inline(row.getOrNull(c).orEmpty(), colors),
                             cellStyle.copy(color = colors.text),
                             modifier = Modifier
                                 .width(widths.getOrElse(c) { 100.dp })
                                 .padding(
-                                    start = if (c == 0) 0.dp else 16.dp,
-                                    end = if (c == cols - 1) 0.dp else 16.dp,
+                                    start = if (c == 0) 0.dp else 12.dp,
+                                    end = if (c == cols - 1) 0.dp else 12.dp,
                                     top = 10.dp,
                                     bottom = 10.dp
                                 )

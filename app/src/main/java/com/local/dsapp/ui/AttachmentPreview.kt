@@ -1,7 +1,9 @@
 package com.local.dsapp.ui
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.content.ContentValues
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,13 +24,19 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,7 +44,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,39 +55,93 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.local.dsapp.data.Attachment
 import com.local.dsapp.data.Session
+import kotlinx.coroutines.delay
 import java.io.File
 
-/** txt 预览最多显示这么多字符，再长就没意义了 */
-private const val TXT_PREVIEW_CHARS = 8000
+/** 预览最多显示这么多字符 */
+private const val TEXT_PREVIEW_CHARS = 20000
+
+/** 能当文本预览的扩展名（模型产出的 md / 脚本 / 配置都算） */
+private val TEXT_EXTS = setOf(
+    "txt", "md", "markdown", "json", "jsonl", "js", "jsx", "mjs", "ts", "tsx",
+    "html", "htm", "css", "scss", "less", "cmd", "bat", "sh", "ps1", "py",
+    "java", "kt", "kts", "c", "h", "cpp", "hpp", "cc", "cs", "go", "rs", "php",
+    "rb", "lua", "sql", "xml", "yml", "yaml", "toml", "ini", "conf", "cfg",
+    "log", "csv", "tsv", "gradle", "properties", "gitignore", "env", "vue"
+)
+
+fun attachmentExt(a: Attachment): String =
+    a.name.substringAfterLast('.', "").lowercase().ifBlank { "file" }
+
+fun isPreviewableText(a: Attachment): Boolean {
+    if (a.isImage) return false
+    return attachmentExt(a) in TEXT_EXTS || a.mime.startsWith("text/")
+}
+
+/** 文件类型徽标：圆角方块 + 后缀名，颜色随类型变 */
+@Composable
+fun FileBadge(ext: String, size: androidx.compose.ui.unit.Dp = 38.dp) {
+    val color = when (ext) {
+        "pdf" -> Color(0xFFE0533D)
+        "doc", "docx", "rtf" -> Color(0xFF3B7DD8)
+        "xls", "xlsx", "csv", "tsv" -> Color(0xFF2E9E5B)
+        "ppt", "pptx" -> Color(0xFFE07B39)
+        "zip", "rar", "7z", "tar", "gz" -> Color(0xFFB08A2E)
+        "md", "markdown" -> Color(0xFF7A5AF8)
+        "js", "jsx", "ts", "tsx", "vue" -> Color(0xFFD6A700)
+        "html", "htm", "css", "scss" -> Color(0xFFE0533D)
+        "py", "java", "kt", "kts", "c", "h", "cpp", "go", "rs", "cs", "php",
+        "rb", "sh", "cmd", "bat", "ps1", "lua" -> Color(0xFF5B8DEF)
+        "json", "yml", "yaml", "xml", "toml", "ini", "conf" -> Color(0xFF2F9E9E)
+        "txt", "log" -> Color(0xFF5B8DEF)
+        else -> Color(0xFF8A8F99)
+    }
+    Box(
+        Modifier
+            .size(size)
+            .clip(RoundedCornerShape(size * 0.26f))
+            .background(color),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            ext.take(4).uppercase(),
+            style = DsType.label.copy(color = Color.White, fontSize = (size.value * 0.26f).sp),
+            maxLines = 1
+        )
+    }
+}
+
+fun fmtSize(bytes: Long): String = when {
+    bytes <= 0 -> ""
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> String.format("%.2fKB", bytes / 1024f)
+    else -> String.format("%.1fMB", bytes / 1048576f)
+}
 
 /**
- * 附件预览：图片全屏看，txt 显示前 8000 字。
- * 底部两个动作：下载（系统「另存为」，不申请存储权限）、分享（选一个对话，把附件塞进它的输入框）。
+ * 附件预览：图片左右滑动切换，文本类（txt/md/代码）显示前 2 万字并支持长按复制。
+ * 下载直接写进系统相册/下载目录，不再弹「另存为」。
  */
 @Composable
 fun AttachmentPreviewDialog(
-    attachment: Attachment,
+    items: List<Attachment>,
+    startIndex: Int,
     onClose: () -> Unit,
-    onShare: () -> Unit,
-    onToast: (String) -> Unit
+    onShare: (Attachment) -> Unit
 ) {
-    val c = LocalDsColors.current
+    if (items.isEmpty()) return
     val ctx = LocalContext.current
-    val isImage = attachment.isImage
-    val isText = !isImage && (attachment.mime.startsWith("text/") || attachment.name.endsWith(".txt", true))
+    val clipboard = LocalClipboardManager.current
+    val pager = rememberPagerState(initialPage = startIndex.coerceIn(0, items.lastIndex)) { items.size }
+    val safePage = pager.currentPage.coerceIn(0, items.lastIndex)
+    val current = items[safePage]
 
-    val saveLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument(if (isImage) "image/jpeg" else "text/plain")
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                val src = File(attachment.path)
-                require(src.exists()) { "文件已不存在" }
-                ctx.contentResolver.openOutputStream(uri)?.use { out ->
-                    src.inputStream().use { it.copyTo(out) }
-                }
-            }.onSuccess { onToast("已保存") }
-                .onFailure { onToast("保存失败：${it.message}") }
+    // 预览是独立窗口，主界面的 toast 被它挡住，所以自己画一个
+    var toastText by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(toastText) {
+        if (toastText != null) {
+            delay(1800)
+            toastText = null
         }
     }
 
@@ -87,25 +152,27 @@ fun AttachmentPreviewDialog(
         Box(
             Modifier
                 .fillMaxSize()
-                .background(if (isImage) Color(0xFF000000) else c.bg)
+                .background(Color(0xFF0B0B0C))
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                // 图片全屏时点空白处退出
-                .pointerInput(Unit) { detectTapGestures { onClose() } }
         ) {
             Column(Modifier.fillMaxSize()) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                        .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (items.size > 1) {
+                        Text(
+                            "${safePage + 1}/${items.size}",
+                            style = DsType.label.copy(color = Color(0xFFBBBBBB), fontSize = 13.sp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                    }
                     Text(
-                        attachment.name,
-                        style = DsType.label.copy(
-                            color = if (isImage) Color.White else c.text,
-                            fontSize = 13.sp
-                        ),
+                        current.name,
+                        style = DsType.label.copy(color = Color.White, fontSize = 13.sp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -114,97 +181,114 @@ fun AttachmentPreviewDialog(
                         Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .background(if (isImage) Color(0x33FFFFFF) else c.surfaceAlt)
+                            .background(Color(0x33FFFFFF))
                             .clickable(onClick = onClose),
                         contentAlignment = Alignment.Center
                     ) {
-                        DsIcon(
-                            IconKind.Close,
-                            size = 16.dp,
-                            tint = if (isImage) Color.White else c.text,
-                            stroke = 1.8f
-                        )
+                        DsIcon(IconKind.Close, size = 16.dp, tint = Color.White, stroke = 1.8f)
                     }
                 }
 
-                Box(
-                    Modifier
+                HorizontalPager(
+                    state = pager,
+                    modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        // 内容区自己吃掉点击，免得点图也退出
-                        .pointerInput(Unit) { detectTapGestures { } },
-                    contentAlignment = Alignment.Center
-                ) {
+                ) { page ->
+                    val a = items[page]
                     when {
-                        isImage -> {
-                            val bmp = remember(attachment.path) {
-                                android.graphics.BitmapFactory.decodeFile(attachment.path)
+                        a.isImage -> {
+                            val bmp = remember(a.path) {
+                                android.graphics.BitmapFactory.decodeFile(a.path)
                             }
-                            if (bmp != null) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = attachment.name,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            } else {
-                                Text(
-                                    "这张图已经不在本地了（可能是导入的旧会话）",
-                                    style = DsType.body.copy(color = Color(0xFFBBBBBB), fontSize = 14.sp)
-                                )
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = a.name,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    )
+                                } else {
+                                    Text(
+                                        "这张图已经不在本地了（可能是导入的旧会话）",
+                                        style = DsType.body.copy(color = Color(0xFFAAAAAA), fontSize = 14.sp)
+                                    )
+                                }
                             }
                         }
 
-                        isText -> {
-                            val body = remember(attachment.path) {
+                        isPreviewableText(a) -> {
+                            val body = remember(a.path) {
                                 runCatching {
-                                    val f = File(attachment.path)
-                                    if (!f.exists()) null
-                                    else f.readText().take(TXT_PREVIEW_CHARS)
+                                    val f = File(a.path)
+                                    if (f.exists()) f.readText().take(TEXT_PREVIEW_CHARS) else null
                                 }.getOrNull()
                             }
                             if (body == null) {
-                                Text(
-                                    "这个文件已经不在本地了",
-                                    style = DsType.body.copy(color = c.textTertiary, fontSize = 14.sp)
-                                )
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "这个文件已经不在本地了",
+                                        style = DsType.body.copy(color = Color(0xFFAAAAAA), fontSize = 14.sp)
+                                    )
+                                }
                             } else {
                                 Column(
                                     Modifier
                                         .fillMaxSize()
-                                        .padding(horizontal = 18.dp)
+                                        .padding(horizontal = 14.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color(0xFF17181A))
+                                        .padding(12.dp)
                                 ) {
                                     Text(
                                         body,
                                         style = DsType.body.copy(
-                                            color = c.text,
-                                            fontSize = 13.5.sp,
-                                            lineHeight = 21.sp,
-                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                            color = Color(0xFFE8E8E8),
+                                            fontSize = 13.sp,
+                                            lineHeight = 20.sp,
+                                            fontFamily = FontFamily.Monospace
                                         ),
                                         modifier = Modifier
                                             .weight(1f)
                                             .fillMaxWidth()
                                             .verticalScroll(rememberScrollState())
+                                            // 长按复制全文
+                                            .pointerInput(a.path, body) {
+                                                detectTapGestures(
+                                                    onLongPress = {
+                                                        clipboard.setText(AnnotatedString(body))
+                                                        toastText = "已复制全文"
+                                                    }
+                                                )
+                                            }
                                     )
                                     Text(
-                                        if (body.length >= TXT_PREVIEW_CHARS) "只预览前 $TXT_PREVIEW_CHARS 字" else "",
-                                        style = DsType.label.copy(color = c.textTertiary, fontSize = 11.sp),
-                                        modifier = Modifier.padding(vertical = 6.dp)
+                                        if (body.length >= TEXT_PREVIEW_CHARS) {
+                                            "只预览前 $TEXT_PREVIEW_CHARS 字 · 长按可复制"
+                                        } else {
+                                            "长按可复制"
+                                        },
+                                        style = DsType.label.copy(color = Color(0xFF888888), fontSize = 11.sp),
+                                        modifier = Modifier.padding(top = 8.dp)
                                     )
                                 }
                             }
                         }
 
                         else -> {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                DsIcon(IconKind.File, size = 44.dp, tint = c.textTertiary, stroke = 1.4f)
-                                Spacer(Modifier.height(10.dp))
+                            Column(
+                                Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                FileBadge(attachmentExt(a), 56.dp)
+                                Spacer(Modifier.height(12.dp))
                                 Text(
                                     "这种文件不能预览，可以下载或分享",
-                                    style = DsType.body.copy(color = c.textSecondary, fontSize = 14.sp)
+                                    style = DsType.body.copy(color = Color(0xFFAAAAAA), fontSize = 14.sp)
                                 )
                             }
                         }
@@ -214,16 +298,30 @@ fun AttachmentPreviewDialog(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    PreviewAction("下载", IconKind.File, Modifier.weight(1f), isImage) {
-                        runCatching { saveLauncher.launch(attachment.name) }
+                    PreviewAction("下载", IconKind.File, Modifier.weight(1f)) {
+                        toastText = runCatching { saveAttachment(ctx, current) }
+                            .getOrElse { "保存失败：${it.message}" }
                     }
-                    PreviewAction("分享到对话", IconKind.Share, Modifier.weight(1f), isImage) {
-                        onShare()
+                    PreviewAction("分享到对话", IconKind.Share, Modifier.weight(1f)) {
+                        onShare(current)
                     }
                 }
+            }
+
+            toastText?.let { msg ->
+                Text(
+                    msg,
+                    style = DsType.label.copy(color = Color(0xFF111111), fontSize = 13.sp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 78.dp, start = 24.dp, end = 24.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xF2FFFFFF))
+                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                )
             }
         }
     }
@@ -234,25 +332,77 @@ private fun PreviewAction(
     label: String,
     icon: IconKind,
     modifier: Modifier = Modifier,
-    onDark: Boolean,
     onClick: () -> Unit
 ) {
-    val c = LocalDsColors.current
-    val bg = if (onDark) Color(0x26FFFFFF) else c.surfaceAlt
-    val fg = if (onDark) Color.White else c.text
     Row(
         modifier
             .height(44.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(bg)
+            .background(Color(0x26FFFFFF))
             .clickable(onClick = onClick),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        DsIcon(icon, size = 18.dp, tint = fg, stroke = 1.6f)
+        DsIcon(icon, size = 18.dp, tint = Color.White, stroke = 1.6f)
         Spacer(Modifier.width(6.dp))
-        Text(label, style = DsType.body.copy(color = fg, fontSize = 14.sp))
+        Text(label, style = DsType.body.copy(color = Color.White, fontSize = 14.sp))
     }
+}
+
+/**
+ * 直接落盘：图片进相册（Pictures/dsapp），其它进 Download/dsapp。
+ * Android 10+ 走 MediaStore，不需要权限、也不弹选择框。
+ */
+private fun saveAttachment(ctx: android.content.Context, a: Attachment): String {
+    val src = File(a.path)
+    if (!src.exists()) return "文件已不存在"
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val isImg = a.isImage
+        val collection = if (isImg) {
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        } else {
+            MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, a.name)
+            put(
+                MediaStore.MediaColumns.MIME_TYPE,
+                if (isImg) "image/jpeg" else a.mime.ifBlank { "application/octet-stream" }
+            )
+            put(
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                if (isImg) "${Environment.DIRECTORY_PICTURES}/dsapp"
+                else "${Environment.DIRECTORY_DOWNLOADS}/dsapp"
+            )
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = ctx.contentResolver.insert(collection, values)
+            ?: return "保存失败：无法创建文件"
+        try {
+            ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                src.inputStream().use { it.copyTo(out) }
+            } ?: throw IllegalStateException("打不开输出流")
+        } catch (t: Throwable) {
+            runCatching { ctx.contentResolver.delete(uri, null, null) }
+            return "保存失败：${t.message}"
+        }
+        values.clear()
+        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+        ctx.contentResolver.update(uri, values, null, null)
+        return if (isImg) "已保存到相册（Pictures/dsapp）" else "已保存到 Download/dsapp"
+    }
+
+    // Android 9 及以下：写应用自己的外部目录，不需要权限
+    val dir = File(
+        ctx.getExternalFilesDir(
+            if (a.isImage) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_DOWNLOADS
+        ),
+        "dsapp"
+    ).apply { mkdirs() }
+    val dest = File(dir, a.name)
+    src.copyTo(dest, overwrite = true)
+    return "已保存到 ${dest.absolutePath}"
 }
 
 /** 分享目标：选一个对话，附件会填进它的输入框 */

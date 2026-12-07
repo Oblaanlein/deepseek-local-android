@@ -77,10 +77,10 @@ object Pricing {
     /* ------------------------------------------------------------ 上下文占用 */
 
     /**
-     * 模型上下文上限（token）。官方文档是 128K；这里只是用来算百分比，
+     * 模型上下文上限（token）。官方是 1M；这里只用来算百分比，
      * 将来上限变了改这一个数就行（真值不准也只是百分比偏一点，token 数是实测的）。
      */
-    const val CONTEXT_LIMIT = 128_000
+    const val CONTEXT_LIMIT = 1_000_000
 
     /** 这次请求带进去的上下文 = 输入（命中 + 未命中） */
     fun contextUsed(d: Detail): Int = d.hit + d.miss
@@ -91,11 +91,12 @@ object Pricing {
 
     fun contextPercent(d: Detail): Int = Math.round(contextRatio(d) * 100)
 
-    /** 1234 → "1.2K"，123456 → "123K" */
+    /** 1234 → "1.2K"，123456 → "123K"，1000000 → "1.0M" */
     fun fmtTokens(n: Int): String = when {
         n < 1000 -> "$n"
         n < 100_000 -> String.format("%.1fK", n / 1000f)
-        else -> "${n / 1000}K"
+        n < 1_000_000 -> "${n / 1000}K"
+        else -> String.format("%.1fM", n / 1_000_000f)
     }
 
     private fun isPeak(ts: Long): Boolean {
