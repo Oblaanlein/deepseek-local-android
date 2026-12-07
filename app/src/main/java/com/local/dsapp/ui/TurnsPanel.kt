@@ -64,6 +64,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
+/** 一轮的预计算摘要，避免每行重复遍历消息树 */
+private data class Round(
+    val chainIndex: Int,
+    val question: Msg,
+    val answer: Msg?,
+    val qBranch: String?,
+    val aBranch: String?
+)
+
 /**
  * 右侧「对话轮次」栏：列出每一轮提问。
  * 点一条跳转；右侧「…」里可以修改这一轮、重新生成回答、删除这一轮。
@@ -92,13 +101,36 @@ fun TurnsPanel(
     var confirmBatch by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    val rounds = chain.mapIndexedNotNull { i, m -> if (m.isUser) i to m else null }
+    // 一次算完：每轮的提问/回答/分支序号。
+    // 以前每行都调 session.siblings(id)，那是三趟全量遍历，500 轮就是平方级，
+    // 打开面板和滚动时都会卡。
+    val rounds = remember(chain, session) {
+        val byBranch: Map<String, Pair<Int, Int>> = buildMap {
+            session?.messages?.groupBy { it.parentId to it.role }?.forEach { (_, list) ->
+                val sorted = list.sortedBy { it.createdAt }
+                sorted.forEachIndexed { i, m -> put(m.id, i to sorted.size) }
+            }
+        }
+        chain.mapIndexedNotNull { i, m ->
+            if (!m.isUser) return@mapIndexedNotNull null
+            val answer = chain.getOrNull(i + 1)?.takeIf { !it.isUser }
+            val q = byBranch[m.id]
+            val a = answer?.let { byBranch[it.id] }
+            Round(
+                chainIndex = i,
+                question = m,
+                answer = answer,
+                qBranch = if ((q?.second ?: 0) > 1) "${q!!.first + 1}/${q.second}" else null,
+                aBranch = if (a != null && a.second > 1) "${a.first + 1}/${a.second}" else null
+            )
+        }
+    }
 
     // 打开面板时定位到「当前屏上第一轮」，并一直亮着，方便随时知道自己在哪
     var highlight by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(visible, anchorIndex, rounds.size) {
         if (!visible || rounds.isEmpty()) return@LaunchedEffect
-        val idx = rounds.indexOfLast { it.first <= anchorIndex }.coerceAtLeast(0)
+        val idx = rounds.indexOfLast { it.chainIndex <= anchorIndex }.coerceAtLeast(0)
         withFrameNanos { }
         listState.scrollToItem(idx)
         highlight = idx
@@ -193,28 +225,17 @@ fun TurnsPanel(
 
                 Box(Modifier.weight(1f)) {
                 LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                    itemsIndexed(rounds, key = { _, item -> item.second.id }) { ordinal, item ->
-                        val chainIndex = item.first
-                        val question = item.second
-                        val answer = chain.getOrNull(chainIndex + 1)?.takeIf { !it.isUser }
-                        val answerSibs = answer?.let { session?.siblings(it.id) }.orEmpty()
-                        val questionSibs = session?.siblings(question.id).orEmpty()
-
+                    itemsIndexed(rounds, key = { _, item -> item.question.id }) { ordinal, item ->
+                        val question = item.question
                         TurnRow(
                             ordinal = ordinal + 1,
                             question = question.text,
-                            questionBranch = if (questionSibs.size > 1) {
-                                val qi = questionSibs.indexOfFirst { it.id == question.id }
-                                "${qi + 1}/${questionSibs.size}"
-                            } else null,
-                            answerBranch = if (answerSibs.size > 1 && answer != null) {
-                                val ai = answerSibs.indexOfFirst { it.id == answer.id }
-                                "${ai + 1}/${answerSibs.size}"
-                            } else null,
+                            questionBranch = item.qBranch,
+                            answerBranch = item.aBranch,
                             multi = multi,
                             checked = question.id in selected,
                             highlight = highlight == ordinal,
-                            onJump = { onJump(chainIndex) },
+                            onJump = { onJump(item.chainIndex) },
                             onToggle = {
                                 selected = if (question.id in selected) {
                                     selected - question.id
@@ -223,7 +244,7 @@ fun TurnsPanel(
                                 }
                             },
                             onEdit = { onEdit(question.id) },
-                            onRegenerate = { answer?.let { onRegenerate(it.id) } },
+                            onRegenerate = { item.answer?.let { onRegenerate(it.id) } },
                             onDelete = { pendingDelete = question }
                         )
                     }
@@ -254,7 +275,7 @@ fun TurnsPanel(
                                     selected = if (selected.size == rounds.size) {
                                         emptySet()
                                     } else {
-                                        rounds.map { it.second.id }.toSet()
+                                        rounds.map { it.question.id }.toSet()
                                     }
                                 }
                                 .padding(vertical = 6.dp, horizontal = 4.dp)
@@ -526,7 +547,7 @@ private fun PanelScrollBar(
                 // 细线轨道 + 方块把手（平时半透明，拖动时变实）
                 Box(
                     Modifier
-                        .align(Alignment.TopCenter)
+                        .align(Alignment.TopEnd)
                         .padding(top = 2.dp, bottom = 2.dp)
                         .width(2.dp)
                         .fillMaxHeight()
@@ -535,7 +556,6 @@ private fun PanelScrollBar(
                 Box(
                     Modifier
                         .align(Alignment.TopEnd)
-                        .padding(end = 6.dp)
                         .offset(y = thumbY)
                         .width(12.dp)
                         .height(thumbH)

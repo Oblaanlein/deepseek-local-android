@@ -508,24 +508,31 @@ private fun MessageList(
                 onEdit = { onEdit(msg.id) },
                 onSwitchBranch = { delta ->
                     val idx = chain.indexOfFirst { it.id == msg.id }
+                    // 先用切换前的高度估个落点，requestScrollToItem 会在下一帧测量时直接生效，
+                    // 不会「先显示一帧错误位置再纠正」——那就是看到的第一下闪
+                    if (idx >= 0) {
+                        val info = listState.layoutInfo
+                        val old = info.visibleItemsInfo.firstOrNull { it.index == idx }
+                        if (old != null) {
+                            val peek = if (idx < info.totalItemsCount - 1) 48f * density else 0f
+                            listState.requestScrollToItem(
+                                idx,
+                                (old.size - info.viewportEndOffset + peek).toInt()
+                            )
+                        }
+                    }
                     onSwitchBranch(msg.id, delta)
                     if (idx >= 0) {
                         scope.launch {
-                            // 等新内容测量完再对齐，否则拿到的是旧高度
+                            // 等新内容测量完，只在估算不准时补一次（准了就一帧都不动）
                             withFrameNanos { }
                             withFrameNanos { }
                             val info = listState.layoutInfo
                             val item = info.visibleItemsInfo.firstOrNull { it.index == idx }
                                 ?: return@launch
-                            // 第一步：让本条回复的最底边贴住输入框上缘，分页器停在原地
-                            val align = (item.offset + item.size - info.viewportEndOffset).toFloat()
-                            if (kotlin.math.abs(align) > 1f) listState.scrollBy(align)
-                            // 第二步：下面还有消息就再多滚一点，露出下一条的顶边
-                            val lastIdx = listState.layoutInfo.totalItemsCount - 1
-                            if (idx < lastIdx) {
-                                withFrameNanos { }
-                                listState.scrollBy(48f * density)
-                            }
+                            val peek = if (idx < info.totalItemsCount - 1) 48f * density else 0f
+                            val diff = (item.offset + item.size) - (info.viewportEndOffset - peek)
+                            if (kotlin.math.abs(diff) > 2f) listState.scrollBy(diff.toFloat())
                         }
                     }
                 },
