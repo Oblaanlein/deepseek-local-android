@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -58,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.local.dsapp.data.Msg
 import com.local.dsapp.data.Session
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -75,6 +77,7 @@ fun TurnsPanel(
     chain: List<Msg>,
     session: Session?,
     anchorIndex: Int,
+    scrollBarStyle: Int = 0,
     onClose: () -> Unit,
     onJump: (Int) -> Unit,
     onEdit: (String) -> Unit,
@@ -227,7 +230,7 @@ fun TurnsPanel(
                     item { Spacer(Modifier.height(12.dp)) }
                 }
                     // 细滚动条：轮次多的时候方便知道自己翻到哪了
-                    PanelScrollBar(listState)
+                    PanelScrollBar(listState, scrollBarStyle)
                 }
 
                 if (multi) {
@@ -452,8 +455,12 @@ private fun TurnRow(
  * 否则拖动过程中可见条目一变，手势就被重置，手感发涩。
  */
 @Composable
-private fun PanelScrollBar(state: androidx.compose.foundation.lazy.LazyListState) {
+private fun PanelScrollBar(
+    state: androidx.compose.foundation.lazy.LazyListState,
+    style: Int
+) {
     val c = LocalDsColors.current
+    val scope = rememberCoroutineScope()
     val info by remember { derivedStateOf { state.layoutInfo } }
     val total = info.totalItemsCount
     val visible = info.visibleItemsInfo
@@ -465,77 +472,97 @@ private fun PanelScrollBar(state: androidx.compose.foundation.lazy.LazyListState
         .coerceIn(0f, 1f)
     val ratio = (visible.size.toFloat() / total).coerceIn(0.12f, 1f)
 
-    // 拖动目标（0..1），用 collectLatest 消费：新的拖动会取消上一次，不会排成队
-    var target by remember { mutableStateOf<Float?>(null) }
     var dragging by remember { mutableStateOf(false) }
-
+    // 拖动走「增量滚动」，和手指滑列表是同一条路径；
+    // 每次 scrollToItem 都要重新测量整列才能定位，长列表每帧都做就会发涩
+    val deltas = remember { Channel<Float>(Channel.UNLIMITED) }
     LaunchedEffect(state) {
-        snapshotFlow { target }.collectLatest { t ->
-            if (t == null) return@collectLatest
-            val li = state.layoutInfo
-            val tot = li.totalItemsCount
-            val vis = li.visibleItemsInfo
-            if (tot <= 0 || vis.isEmpty()) return@collectLatest
-            val sp = (tot - vis.size).coerceAtLeast(1)
-            val pos = (t * sp).coerceIn(0f, sp.toFloat())
-            val idx = pos.toInt().coerceIn(0, tot - 1)
-            val sub = pos - idx
-            val avg = vis.sumOf { it.size } / vis.size
-            // 带条目内偏移，滑块移动才跟手（只按条目跳会一格一格顿）
-            state.scrollToItem(idx, (sub * avg).toInt())
-        }
+        for (d in deltas) if (d != 0f) state.scrollBy(d)
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val track = maxHeight
-        val thumbH = (track * ratio).coerceAtLeast(48.dp)
-        val travel = track - thumbH
+        val thumbH = if (style == 1) 26.dp else (track * ratio).coerceAtLeast(48.dp)
+        val travel = (track - thumbH).coerceAtLeast(1.dp)
         val thumbY = travel * frac
+        val travelPx = with(density) { travel.toPx() }.coerceAtLeast(1f)
         val trackPx = with(density) { track.toPx() }
         val thumbPx = with(density) { thumbH.toPx() }
-        val seek = rememberUpdatedState<(Float) -> Unit> { y ->
-            target = ((y - thumbPx / 2f) / (trackPx - thumbPx).coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val avgH = (visible.sumOf { it.size } / visible.size).toFloat().coerceAtLeast(1f)
+        // 滑块走 1px，内容滚多少 px
+        val scale = (avgH * total) / travelPx
+
+        val onDrag = rememberUpdatedState<(Float) -> Unit> { dy -> deltas.trySend(dy * scale) }
+        val onSeek = rememberUpdatedState<(Float) -> Unit> { y ->
+            val f = ((y - thumbPx / 2f) / (trackPx - thumbPx).coerceAtLeast(1f)).coerceIn(0f, 1f)
+            scope.launch {
+                val pos = f * span
+                val idx = pos.toInt().coerceIn(0, total - 1)
+                state.scrollToItem(idx, ((pos - idx) * avgH).toInt())
+            }
         }
 
         Box(
             Modifier
                 .align(Alignment.TopEnd)
                 .fillMaxHeight()
-                .width(22.dp)
+                .width(24.dp)
                 .pointerInput(Unit) {
                     detectVerticalDragGestures(
                         onDragStart = { dragging = true },
                         onDragEnd = { dragging = false },
                         onDragCancel = { dragging = false }
-                    ) { change, _ ->
+                    ) { change, dy ->
                         change.consume()
-                        seek.value(change.position.y)
+                        onDrag.value(dy)
                     }
                 }
                 .pointerInput(Unit) {
-                    detectTapGestures { off -> seek.value(off.y) }
+                    detectTapGestures { off -> onSeek.value(off.y) }
                 }
         ) {
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = 5.dp)
-                    .offset(y = thumbY)
-                    .width(if (dragging) 10.dp else 8.dp)
-                    .height(thumbH)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(c.textSecondary.copy(alpha = if (dragging) 0.8f else 0.5f)),
-                contentAlignment = Alignment.Center
-            ) {
-                // 把手中间那条亮线，一眼能看出是能拖的
+            if (style == 1) {
+                // 细线轨道 + 方块把手（平时半透明，拖动时变实）
                 Box(
                     Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 2.dp, bottom = 2.dp)
                         .width(2.dp)
-                        .height((thumbH.value * 0.4f).coerceIn(12f, 32f).dp)
-                        .clip(RoundedCornerShape(1.dp))
-                        .background(Color.White.copy(alpha = 0.6f))
+                        .fillMaxHeight()
+                        .background(c.divider)
                 )
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 6.dp)
+                        .offset(y = thumbY)
+                        .width(12.dp)
+                        .height(thumbH)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(c.textSecondary.copy(alpha = if (dragging) 0.8f else 0.35f))
+                )
+            } else {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 5.dp)
+                        .offset(y = thumbY)
+                        .width(if (dragging) 10.dp else 8.dp)
+                        .height(thumbH)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(c.textSecondary.copy(alpha = if (dragging) 0.8f else 0.5f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    // 把手中间那条亮线，一眼能看出是能拖的
+                    Box(
+                        Modifier
+                            .width(2.dp)
+                            .height((thumbH.value * 0.4f).coerceIn(12f, 32f).dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(Color.White.copy(alpha = 0.6f))
+                    )
+                }
             }
         }
     }

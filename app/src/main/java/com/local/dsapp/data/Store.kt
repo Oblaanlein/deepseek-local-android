@@ -123,6 +123,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("showUsage", true)
         set(v) = prefs.edit().putBoolean("showUsage", v).apply()
 
+    /** 轮次栏滚动条样式：0 = 宽条（默认），1 = 细线 + 方块把手 */
+    var scrollBarStyle: Int
+        get() = prefs.getInt("scrollBarStyle", 0)
+        set(v) = prefs.edit().putInt("scrollBarStyle", v).apply()
+
     /** 0 = 跟随系统，1 = 亮，2 = 暗 */
     var themeMode: Int
         get() = prefs.getInt("themeMode", 0)

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -42,12 +43,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -243,33 +247,37 @@ fun AttachmentPreviewDialog(
                                         .background(Color(0xFF17181A))
                                         .padding(12.dp)
                                 ) {
-                                    Text(
-                                        body,
-                                        style = DsType.body.copy(
+                                    // 只读文本框：进来自动全选，可以拖动端点重新框选，
+                                    // 选中后系统会浮出「复制」菜单
+                                    val tv = remember(a.path, body) {
+                                        mutableStateOf(
+                                            TextFieldValue(
+                                                text = body,
+                                                selection = TextRange(0, body.length)
+                                            )
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = tv.value,
+                                        onValueChange = { tv.value = it },
+                                        readOnly = true,
+                                        textStyle = DsType.body.copy(
                                             color = Color(0xFFE8E8E8),
                                             fontSize = 13.sp,
                                             lineHeight = 20.sp,
                                             fontFamily = FontFamily.Monospace
                                         ),
+                                        cursorBrush = SolidColor(Color.Transparent),
                                         modifier = Modifier
                                             .weight(1f)
                                             .fillMaxWidth()
                                             .verticalScroll(rememberScrollState())
-                                            // 长按复制全文
-                                            .pointerInput(a.path, body) {
-                                                detectTapGestures(
-                                                    onLongPress = {
-                                                        clipboard.setText(AnnotatedString(body))
-                                                        toastText = "已复制全文"
-                                                    }
-                                                )
-                                            }
                                     )
                                     Text(
                                         if (body.length >= TEXT_PREVIEW_CHARS) {
-                                            "只预览前 $TEXT_PREVIEW_CHARS 字 · 长按可复制"
+                                            "只预览前 $TEXT_PREVIEW_CHARS 字 · 已全选，可拖动选择"
                                         } else {
-                                            "长按可复制"
+                                            "已全选，可拖动选择"
                                         },
                                         style = DsType.label.copy(color = Color(0xFF888888), fontSize = 11.sp),
                                         modifier = Modifier.padding(top = 8.dp)

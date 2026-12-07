@@ -51,6 +51,7 @@ fun SettingsScreen(
     onShowUsage: (Boolean) -> Unit,
     onVoice: (String) -> Unit,
     onAutoCollapseLong: (Boolean) -> Unit,
+    onScrollBarStyle: (Int) -> Unit,
     onRefreshBalance: () -> Unit,
     onExport: () -> ByteArray,
     onImport: (android.net.Uri) -> Unit,
@@ -60,6 +61,7 @@ fun SettingsScreen(
     var keyDialog by remember { mutableStateOf(false) }
     var modelDialog by remember { mutableStateOf(false) }
     var voiceDialog by remember { mutableStateOf(false) }
+    var scrollBarDialog by remember { mutableStateOf(false) }
 
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
@@ -184,6 +186,16 @@ fun SettingsScreen(
                     )
                 }
                 Divider()
+                SettingRow(IconKind.Sliders, "轮次栏滚动条", onClick = { scrollBarDialog = true }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (state.scrollBarStyle == 1) "细线 + 方块把手" else "宽条",
+                            style = DsType.label.copy(color = c.textSecondary, fontSize = 14.sp)
+                        )
+                        DsIcon(IconKind.ChevronRight, size = 15.dp, tint = c.textTertiary)
+                    }
+                }
+                Divider()
                 SettingRow(IconKind.Speaker, "朗读音色", onClick = { voiceDialog = true }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -288,6 +300,26 @@ fun SettingsScreen(
                     onVerify { result = it ?: "连接正常，Key 可用" }
                 }) { Text("测试连接") }
             },
+            containerColor = c.surface
+        )
+    }
+
+    if (scrollBarDialog) {
+        AlertDialog(
+            onDismissRequest = { scrollBarDialog = false },
+            title = { Text("轮次栏滚动条", style = DsType.title.copy(color = c.text)) },
+            text = {
+                Column {
+                    ModelOption("0", "宽条（默认）：整条都能拖，位置一目了然", state.scrollBarStyle.toString()) {
+                        onScrollBarStyle(0); scrollBarDialog = false
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    ModelOption("1", "细线 + 方块把手：平时半透明，拖动时变实", state.scrollBarStyle.toString()) {
+                        onScrollBarStyle(1); scrollBarDialog = false
+                    }
+                }
+            },
+            confirmButton = {},
             containerColor = c.surface
         )
     }

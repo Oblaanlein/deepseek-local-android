@@ -93,6 +93,7 @@ fun ChatScreen(
     onDeleteRounds: (Collection<String>) -> Unit,
     onEditReply: (String, String) -> Unit,
     onShareAttachment: (String, Attachment) -> Unit,
+    scrollBarStyle: Int = 0,
     onToggleAttach: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onAddUri: (android.net.Uri, String?, String?, Boolean) -> Unit
@@ -234,6 +235,7 @@ fun ChatScreen(
             chain = chain,
             session = state.active,
             anchorIndex = turnsAnchor,
+            scrollBarStyle = scrollBarStyle,
             onClose = { turnsOpen = false },
             onJump = { idx ->
                 jumpTarget = idx
@@ -515,14 +517,15 @@ private fun MessageList(
                             val info = listState.layoutInfo
                             val item = info.visibleItemsInfo.firstOrNull { it.index == idx }
                                 ?: return@launch
-                            // 让本条回复的最底边贴住输入框上缘：
-                            // 下面那行分页器就停在原地，可以一直点下去
-                            val align =
-                                (item.offset + item.size - info.viewportEndOffset).toFloat()
-                            // 下面还有消息时再往下滚一点，露出下一条的顶边，提示「后面还有」
-                            val peek = if (idx < chain.lastIndex) 48f * density else 0f
-                            val delta2 = align + peek
-                            if (delta2 != 0f) listState.scrollBy(delta2)
+                            // 第一步：让本条回复的最底边贴住输入框上缘，分页器停在原地
+                            val align = (item.offset + item.size - info.viewportEndOffset).toFloat()
+                            if (kotlin.math.abs(align) > 1f) listState.scrollBy(align)
+                            // 第二步：下面还有消息就再多滚一点，露出下一条的顶边
+                            val lastIdx = listState.layoutInfo.totalItemsCount - 1
+                            if (idx < lastIdx) {
+                                withFrameNanos { }
+                                listState.scrollBy(48f * density)
+                            }
                         }
                     }
                 },

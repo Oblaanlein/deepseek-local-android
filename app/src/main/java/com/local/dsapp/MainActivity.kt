@@ -107,6 +107,7 @@ private fun Root(vm: ChatViewModel) {
                 onShowUsage = vm::setShowUsage,
                 onVoice = vm::setVoice,
                 onAutoCollapseLong = vm::setAutoCollapseLong,
+                onScrollBarStyle = vm::setScrollBarStyle,
                 onRefreshBalance = vm::refreshBalance,
                 onExport = { vm.exportZip() },
                 onImport = { uri -> vm.pickImport(uri) },
@@ -132,6 +133,7 @@ private fun Root(vm: ChatViewModel) {
                 onDeleteRounds = { ids -> vm.deleteRounds(ids) },
                 onEditReply = { id, text -> vm.editAssistantText(id, text) },
                 onShareAttachment = { id, a -> vm.shareAttachmentTo(id, a) },
+                scrollBarStyle = state.scrollBarStyle,
                 onToggleAttach = { vm.toggleAttach() },
                 onRemoveAttachment = { id -> vm.removeAttachment(id) },
                 onAddUri = { uri, name, mime, isImage -> vm.addAttachment(uri, name, mime, isImage) }

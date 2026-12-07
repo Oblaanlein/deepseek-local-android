@@ -49,6 +49,8 @@ data class UiState(
     /** 朗读音色 stella / tide */
     val voice: String = "stella",
     val showUsage: Boolean = true,
+    /** 轮次栏滚动条样式：0 = 宽条，1 = 细线 + 方块把手 */
+    val scrollBarStyle: Int = 0,
     val toast: String? = null,
     /** 正在「修改」的那条用户消息 id，非空时发送走分支逻辑 */
     val editingId: String? = null,
@@ -92,7 +94,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 autoCollapse = settings.autoCollapseThinking,
                 autoCollapseLong = settings.autoCollapseLong,
                 voice = settings.voice,
-                showUsage = settings.showUsage
+                showUsage = settings.showUsage,
+                scrollBarStyle = settings.scrollBarStyle
             )
         }
     }
@@ -247,6 +250,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoCollapse(v: Boolean) {
         settings.autoCollapseThinking = v
         _state.update { it.copy(autoCollapse = v) }
+    }
+
+    fun setScrollBarStyle(v: Int) {
+        settings.scrollBarStyle = v
+        _state.update { it.copy(scrollBarStyle = v) }
     }
 
     fun setShowUsage(v: Boolean) {
