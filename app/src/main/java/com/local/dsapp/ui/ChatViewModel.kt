@@ -66,7 +66,9 @@ data class UiState(
     val importTotal: Int = 0,
     /** 备份里可导入的对话（非空时弹勾选列表） */
     val importCandidates: List<com.local.dsapp.data.Backup.Entry> = emptyList(),
-    val importSelected: Set<String> = emptySet()
+    val importSelected: Set<String> = emptySet(),
+    /** 每次「分享附件到对话」后 +1，输入框据此自动聚焦弹键盘 */
+    val inputFocusToken: Int = 0
 ) {
     val inChat: Boolean get() = active != null
     val chain: List<Msg> get() = active?.visibleChain().orEmpty()
@@ -489,6 +491,61 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelEdit() = _state.update {
         it.copy(editingId = null, input = "", pending = emptyList(), attachOpen = false)
+    }
+
+    /**
+     * 修改助手的回答：原地替换正文（思考过程保留）。
+     * 传进来的就是 Markdown 原文，所以格式不会丢。
+     */
+    fun editAssistantText(msgId: String, text: String) {
+        val s = _state.value.active ?: return
+        val m = s.messages.firstOrNull { it.id == msgId } ?: return
+        if (m.isUser) return
+        val thinking = m.blocks.filterIsInstance<Block.Thinking>()
+        val next = s.withMessage(
+            m.copy(
+                blocks = if (text.isBlank()) thinking else thinking + Block.Text(text),
+                status = Msg.STATUS_DONE,
+                error = null
+            )
+        )
+        persist(next)
+        _state.update { it.copy(active = next, sessions = withSession(it.sessions, next)) }
+    }
+
+    /**
+     * 把附件分享到指定对话：文件复制一份（原会话删了也不影响），
+     * 切过去、塞进输入框并聚焦，用户自己决定配什么话发出去。
+     */
+    fun shareAttachmentTo(sessionId: String, a: Attachment) {
+        val ctx = getApplication<Application>()
+        val copy = runCatching {
+            val src = File(a.path)
+            if (!src.exists()) return@runCatching a.copy(id = UUID.randomUUID().toString())
+            val dir = File(ctx.filesDir, "attachments").apply { mkdirs() }
+            val dest = File(dir, UUID.randomUUID().toString() + if (a.isImage) ".jpg" else ".txt")
+            src.copyTo(dest, overwrite = true)
+            a.copy(id = UUID.randomUUID().toString(), path = dest.absolutePath, size = dest.length())
+        }.getOrElse { a.copy(id = UUID.randomUUID().toString()) }
+
+        if (sessionId == _state.value.active?.id) {
+            _state.update {
+                it.copy(pending = it.pending + copy, inputFocusToken = it.inputFocusToken + 1)
+            }
+            return
+        }
+        val s = store.load(sessionId) ?: return
+        ReadAloud.stop()
+        _state.update {
+            it.copy(
+                active = s,
+                drawerOpen = false,
+                editingId = null,
+                pending = listOf(copy),
+                attachOpen = false,
+                inputFocusToken = it.inputFocusToken + 1
+            )
+        }
     }
 
     /** 翻页：在同父节点的兄弟之间切换 */

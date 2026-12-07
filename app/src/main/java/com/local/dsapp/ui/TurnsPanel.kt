@@ -1,6 +1,7 @@
 package com.local.dsapp.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -9,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.local.dsapp.data.Msg
 import com.local.dsapp.data.Session
+import kotlinx.coroutines.delay
 
 /**
  * 右侧「对话轮次」栏：列出每一轮提问。
@@ -77,12 +82,16 @@ fun TurnsPanel(
 
     val rounds = chain.mapIndexedNotNull { i, m -> if (m.isUser) i to m else null }
 
-    // 打开面板时定位到「当前屏上第一轮」：长对话里不用自己找位置
+    // 打开面板时定位到「当前屏上第一轮」，并把它亮一下，告诉用户自己在哪
+    var highlight by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(visible, anchorIndex, rounds.size) {
         if (!visible || rounds.isEmpty()) return@LaunchedEffect
         val idx = rounds.indexOfLast { it.first <= anchorIndex }.coerceAtLeast(0)
         withFrameNanos { }
         listState.scrollToItem(idx)
+        highlight = idx
+        delay(1500)
+        highlight = null
     }
 
     // 关闭时退出多选，避免下次打开还残留勾选
@@ -172,7 +181,8 @@ fun TurnsPanel(
                     )
                 }
 
-                LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
+                Box(Modifier.weight(1f)) {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                     itemsIndexed(rounds, key = { _, item -> item.second.id }) { ordinal, item ->
                         val chainIndex = item.first
                         val question = item.second
@@ -193,6 +203,7 @@ fun TurnsPanel(
                             } else null,
                             multi = multi,
                             checked = question.id in selected,
+                            highlight = highlight == ordinal,
                             onJump = { onJump(chainIndex) },
                             onToggle = {
                                 selected = if (question.id in selected) {
@@ -207,6 +218,9 @@ fun TurnsPanel(
                         )
                     }
                     item { Spacer(Modifier.height(12.dp)) }
+                }
+                    // 细滚动条：轮次多的时候方便知道自己翻到哪了
+                    PanelScrollBar(listState)
                 }
 
                 if (multi) {
@@ -315,6 +329,7 @@ private fun TurnRow(
     answerBranch: String?,
     multi: Boolean,
     checked: Boolean,
+    highlight: Boolean,
     onJump: () -> Unit,
     onToggle: () -> Unit,
     onEdit: () -> Unit,
@@ -323,11 +338,17 @@ private fun TurnRow(
 ) {
     val c = LocalDsColors.current
     var menu by remember { mutableStateOf(false) }
+    // 打开面板时把「当前这一轮」亮一下，1.5 秒后淡掉
+    val bg by animateColorAsState(
+        targetValue = if (highlight) c.pillOnBg else Color.Transparent,
+        label = "turnHighlight"
+    )
 
     Box {
         Row(
             Modifier
                 .fillMaxWidth()
+                .background(bg)
                 .clickable(onClick = if (multi) onToggle else onJump)
                 .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.Top
@@ -415,6 +436,43 @@ private fun TurnRow(
             PanelItem("重新生成回答", IconKind.Refresh) { menu = false; onRegenerate() }
             PanelItem("删除这一轮", IconKind.Trash, c.danger) { menu = false; onDelete() }
         }
+    }
+}
+
+/** 细滚动条：只有内容超出一屏才画，宽度 3dp，贴在面板右边缘 */
+@Composable
+private fun PanelScrollBar(state: androidx.compose.foundation.lazy.LazyListState) {
+    val c = LocalDsColors.current
+    val geom by remember {
+        derivedStateOf {
+            val info = state.layoutInfo
+            val vis = info.visibleItemsInfo
+            if (info.totalItemsCount <= 0 || vis.isEmpty() || vis.size >= info.totalItemsCount) {
+                null
+            } else {
+                val first = vis.first()
+                val span = (info.totalItemsCount - vis.size).coerceAtLeast(1)
+                val frac = (first.index + first.offset.toFloat() / first.size.coerceAtLeast(1)) / span
+                val ratio = vis.size.toFloat() / info.totalItemsCount
+                frac.coerceIn(0f, 1f) to ratio.coerceIn(0.08f, 1f)
+            }
+        }
+    }
+    val g = geom ?: return
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val track = maxHeight
+        val thumb = (track * g.second).coerceAtLeast(28.dp)
+        val y = (track - thumb) * g.first
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = 3.dp)
+                .offset(y = y)
+                .width(3.dp)
+                .height(thumb)
+                .clip(RoundedCornerShape(2.dp))
+                .background(c.textTertiary.copy(alpha = 0.45f))
+        )
     }
 }
 

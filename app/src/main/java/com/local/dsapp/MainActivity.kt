@@ -130,6 +130,8 @@ private fun Root(vm: ChatViewModel) {
                 onOpenUrl = openUrl,
                 onDeleteRound = { id -> vm.deleteRound(id) },
                 onDeleteRounds = { ids -> vm.deleteRounds(ids) },
+                onEditReply = { id, text -> vm.editAssistantText(id, text) },
+                onShareAttachment = { id, a -> vm.shareAttachmentTo(id, a) },
                 onToggleAttach = { vm.toggleAttach() },
                 onRemoveAttachment = { id -> vm.removeAttachment(id) },
                 onAddUri = { uri, name, mime, isImage -> vm.addAttachment(uri, name, mime, isImage) }

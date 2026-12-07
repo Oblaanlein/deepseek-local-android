@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -42,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -67,14 +71,17 @@ fun MessageItem(
     onOpenUrl: (String) -> Unit,
     apiKey: String,
     voice: String,
-    autoCollapseLong: Boolean
+    autoCollapseLong: Boolean,
+    onEditReply: (String, String) -> Unit,
+    onPreviewAttachment: (com.local.dsapp.data.Attachment) -> Unit
 ) {
     if (msg.isUser) {
-        UserMessage(msg, siblings, autoCollapseLong, onSwitchBranch, onEdit, onToast)
+        UserMessage(msg, siblings, autoCollapseLong, onSwitchBranch, onEdit, onToast, onPreviewAttachment)
     } else {
         AssistantMessage(
             msg, siblings, autoCollapseThinking, showUsage, streaming,
-            onRegenerate, onSwitchBranch, onToast, onOpenUrl, apiKey, voice
+            onRegenerate, onSwitchBranch, onToast, onOpenUrl, apiKey, voice,
+            onEditReply, onPreviewAttachment
         )
     }
 }
@@ -145,7 +152,8 @@ private fun UserMessage(
     autoCollapseLong: Boolean,
     onSwitchBranch: (Int) -> Unit,
     onEdit: () -> Unit,
-    onToast: (String) -> Unit
+    onToast: (String) -> Unit,
+    onPreviewAttachment: (com.local.dsapp.data.Attachment) -> Unit
 ) {
     val c = LocalDsColors.current
     var menu by remember { mutableStateOf(false) }
@@ -187,6 +195,13 @@ private fun UserMessage(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             msg.attachments.forEach { a ->
+                                // 点图片/文件是「预览」，长按才出消息菜单（和点文字进修改区分开）
+                                val tap = Modifier.combinedClickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { onPreviewAttachment(a) },
+                                    onLongClick = { menu = true }
+                                )
                                 if (a.isImage) {
                                     val bmp = remember(a.path) {
                                         android.graphics.BitmapFactory.decodeFile(a.path)
@@ -199,13 +214,27 @@ private fun UserMessage(
                                             modifier = Modifier
                                                 .size(120.dp)
                                                 .clip(RoundedCornerShape(12.dp))
+                                                .then(tap)
                                         )
+                                    } else {
+                                        // 图片文件已经不在本地（导入的旧会话）：给个占位，别留空白
+                                        Box(
+                                            Modifier
+                                                .size(120.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(Color(0x14000000))
+                                                .then(tap),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            DsIcon(IconKind.Image, size = 26.dp, tint = c.textSecondary, stroke = 1.5f)
+                                        }
                                     }
                                 } else {
                                     Row(
                                         Modifier
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(Color(0x14000000))
+                                            .then(tap)
                                             .padding(horizontal = 8.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -353,7 +382,9 @@ private fun AssistantMessage(
     onToast: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     apiKey: String,
-    voice: String
+    voice: String,
+    onEditReply: (String, String) -> Unit,
+    onPreviewAttachment: (com.local.dsapp.data.Attachment) -> Unit
 ) {
     val c = LocalDsColors.current
     val thinking = msg.thinkingText
@@ -365,6 +396,7 @@ private fun AssistantMessage(
     }
     var menu by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
+    var editingReply by remember { mutableStateOf(false) }
     val readStatus = ReadAloud.statusOf(msg.id)
     val clipboard = LocalClipboardManager.current
 
@@ -481,6 +513,10 @@ private fun AssistantMessage(
                     menu = false
                     onRegenerate()
                 }
+                MenuItem("修改回复", IconKind.Pencil) {
+                    menu = false
+                    editingReply = true
+                }
                 MenuItem("朗读", IconKind.Speaker) {
                     menu = false
                     ReadAloud.toggle(apiKey, msg.id, msg.plainText, voice) { onToast(it) }
@@ -514,6 +550,58 @@ private fun AssistantMessage(
                 onToast = onToast
             )
         }
+    }
+
+    // 修改回复：直接编辑 Markdown 原文，确认后原地替换这条回答的正文
+    if (editingReply) {
+        var draft by remember(editingReply) { mutableStateOf(msg.plainText) }
+        AlertDialog(
+            onDismissRequest = { editingReply = false },
+            containerColor = c.surface,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("修改回复", style = DsType.title.copy(color = c.text, fontSize = 16.sp)) },
+            text = {
+                Column {
+                    Text(
+                        "下面是这条回答的 Markdown 原文，改完点确认即生效",
+                        style = DsType.label.copy(color = c.textSecondary, fontSize = 12.sp),
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.surfaceAlt)
+                            .padding(10.dp)
+                    ) {
+                        BasicTextField(
+                            value = draft,
+                            onValueChange = { draft = it },
+                            textStyle = DsType.body.copy(
+                                color = c.text,
+                                fontSize = 13.5.sp,
+                                lineHeight = 20.sp,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                            ),
+                            cursorBrush = SolidColor(c.accent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 300.dp)
+                                .verticalScroll(rememberScrollState())
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onEditReply(msg.id, draft)
+                    editingReply = false
+                }) { Text("确认", color = c.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingReply = false }) { Text("取消") }
+            }
+        )
     }
 }
 
@@ -585,7 +673,8 @@ private fun ActionRow(
             msg.model.orEmpty()
         } else {
             "输入 ${detail.total - detail.out} · 输出 ${detail.out} tokens · " +
-                com.local.dsapp.data.Pricing.format(detail.cny)
+                com.local.dsapp.data.Pricing.format(detail.cny) +
+                " · 上下文 ${com.local.dsapp.data.Pricing.contextPercent(detail)}%"
         }
         if (text.isNotBlank()) {
             Text(
@@ -636,6 +725,56 @@ private fun UsageDialog(
                         "（\$${"%.5f".format(d.usd)} × $fx）",
                     style = DsType.body.copy(color = c.text, fontSize = 14.sp)
                 )
+
+                // 上下文占用：这次请求带进去多少（= 命中 + 未命中），占上限的百分之几
+                Spacer(Modifier.height(12.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(c.divider))
+                Spacer(Modifier.height(10.dp))
+                val used = com.local.dsapp.data.Pricing.contextUsed(d)
+                val ratio = com.local.dsapp.data.Pricing.contextRatio(d)
+                val pct = com.local.dsapp.data.Pricing.contextPercent(d)
+                val barColor = when {
+                    ratio >= 0.85f -> c.danger
+                    ratio >= 0.6f -> Color(0xFFE0A030)
+                    else -> c.accent
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "上下文占用",
+                        style = DsType.body.copy(color = c.text, fontSize = 14.sp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "$pct%",
+                        style = DsType.body.copy(color = barColor, fontSize = 14.sp)
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(c.divider)
+                ) {
+                    if (ratio > 0f) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(ratio)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(barColor)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "${com.local.dsapp.data.Pricing.fmtTokens(used)} / " +
+                        "${com.local.dsapp.data.Pricing.fmtTokens(com.local.dsapp.data.Pricing.CONTEXT_LIMIT)} tokens" +
+                        "（本次请求的输入量）",
+                    style = DsType.label.copy(color = c.textTertiary, fontSize = 11.5.sp)
+                )
+
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "按 deepseek 官方价目表（美元）折算人民币（${d.model}）",

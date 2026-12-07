@@ -42,6 +42,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -76,7 +78,8 @@ fun InputCard(
     onToggleAttach: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onAddUri: (Uri, String?, String?, Boolean) -> Unit,
-    onToast: (String) -> Unit
+    onToast: (String) -> Unit,
+    focusToken: Int = 0
 ) {
     val c = LocalDsColors.current
     val ctx = LocalContext.current
@@ -179,9 +182,19 @@ fun InputCard(
                 .padding(start = 14.dp, top = 14.dp, end = 14.dp, bottom = 10.dp)
         ) {
             val fieldScroll = rememberScrollState()
-            // 文本超过 6 行后输入框内部滚动：继续打字时把视口拉到最新一行，
-            // 否则新输入的内容在可视区下方，得手动往下拉才看得见
+            val focusRequester = remember { FocusRequester() }
+            // 分享附件后自动聚焦到输入框（弹出键盘）
+            LaunchedEffect(focusToken) {
+                if (focusToken > 0) runCatching { focusRequester.requestFocus() }
+            }
+
+            // 文本超过 6 行后输入框内部滚动。**只有光标在末尾继续输入**才跟到底：
+            // 回到开头补字时如果也滚到底，刚打的字就看不见了
+            var prevInput by remember { mutableStateOf(input) }
             LaunchedEffect(input) {
+                val appendedAtEnd = input.length > prevInput.length && input.startsWith(prevInput)
+                prevInput = input
+                if (!appendedAtEnd) return@LaunchedEffect
                 withFrameNanos { }
                 if (fieldScroll.value != fieldScroll.maxValue) {
                     fieldScroll.scrollTo(fieldScroll.maxValue)
@@ -204,6 +217,7 @@ fun InputCard(
                         // 单行 30dp 起，随内容增高，最多 6 行（168dp）后内部滚动
                         .heightIn(min = 30.dp, max = 168.dp)
                         .verticalScroll(fieldScroll)
+                        .focusRequester(focusRequester)
                 )
             }
 
