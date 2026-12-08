@@ -51,6 +51,12 @@ data class UiState(
     val showUsage: Boolean = true,
     /** 轮次栏滚动条样式：0 = 宽条，1 = 细线 + 方块把手 */
     val scrollBarStyle: Int = 0,
+    /** 星级评分上限 */
+    val ratingMax: Int = 5,
+    /** 点星星时的默认评分 */
+    val ratingDefault: Int = 5,
+    /** 从收藏夹跳过来时，要定位的消息 id（消费后清空） */
+    val pendingJump: String? = null,
     val toast: String? = null,
     /** 正在「修改」的那条用户消息 id，非空时发送走分支逻辑 */
     val editingId: String? = null,
@@ -95,7 +101,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 autoCollapseLong = settings.autoCollapseLong,
                 voice = settings.voice,
                 showUsage = settings.showUsage,
-                scrollBarStyle = settings.scrollBarStyle
+                scrollBarStyle = settings.scrollBarStyle,
+                ratingMax = settings.ratingMax,
+                ratingDefault = settings.ratingDefault
             )
         }
     }
@@ -250,6 +258,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoCollapse(v: Boolean) {
         settings.autoCollapseThinking = v
         _state.update { it.copy(autoCollapse = v) }
+    }
+
+    fun setRatingMax(v: Int) {
+        val m = v.coerceIn(1, 5)
+        settings.ratingMax = m
+        val d = settings.ratingDefault.coerceAtMost(m)
+        settings.ratingDefault = d
+        _state.update { it.copy(ratingMax = m, ratingDefault = d) }
+    }
+
+    fun setRatingDefault(v: Int) {
+        val d = v.coerceIn(1, _state.value.ratingMax)
+        settings.ratingDefault = d
+        _state.update { it.copy(ratingDefault = d) }
     }
 
     fun setScrollBarStyle(v: Int) {
@@ -500,6 +522,44 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelEdit() = _state.update {
         it.copy(editingId = null, input = "", pending = emptyList(), attachOpen = false)
     }
+
+    /** 收藏 / 取消收藏某条回答 */
+    fun toggleFavorite(msgId: String) {
+        val s = _state.value.active ?: return
+        val m = s.messages.firstOrNull { it.id == msgId } ?: return
+        val next = s.copy(
+            messages = s.messages.map { if (it.id == msgId) it.copy(favorited = !m.favorited) else it }
+        )
+        persist(next)
+        _state.update {
+            it.copy(
+                active = next,
+                sessions = withSession(it.sessions, next),
+                toast = if (m.favorited) "已取消收藏" else "已收藏"
+            )
+        }
+    }
+
+    /** 星级：0 表示清空 */
+    fun setRating(msgId: String, stars: Int) {
+        val s = _state.value.active ?: return
+        val m = s.messages.firstOrNull { it.id == msgId } ?: return
+        val v = stars.coerceIn(0, _state.value.ratingMax)
+        if (v == m.rating) return
+        val next = s.copy(
+            messages = s.messages.map { if (it.id == msgId) it.copy(rating = v) else it }
+        )
+        persist(next)
+        _state.update { it.copy(active = next, sessions = withSession(it.sessions, next)) }
+    }
+
+    /** 从收藏夹点进来：打开会话并定位到那条回答 */
+    fun openSessionAt(sessionId: String, msgId: String) {
+        openSession(sessionId)
+        _state.update { it.copy(pendingJump = msgId) }
+    }
+
+    fun consumeJump() = _state.update { it.copy(pendingJump = null) }
 
     /**
      * 修改助手的回答：原地替换正文（思考过程保留）。

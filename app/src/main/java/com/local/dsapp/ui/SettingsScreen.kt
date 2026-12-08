@@ -52,6 +52,8 @@ fun SettingsScreen(
     onVoice: (String) -> Unit,
     onAutoCollapseLong: (Boolean) -> Unit,
     onScrollBarStyle: (Int) -> Unit,
+    onRatingMax: (Int) -> Unit,
+    onRatingDefault: (Int) -> Unit,
     onRefreshBalance: () -> Unit,
     onExport: () -> ByteArray,
     onImport: (android.net.Uri) -> Unit,
@@ -62,6 +64,8 @@ fun SettingsScreen(
     var modelDialog by remember { mutableStateOf(false) }
     var voiceDialog by remember { mutableStateOf(false) }
     var scrollBarDialog by remember { mutableStateOf(false) }
+    var ratingMaxDialog by remember { mutableStateOf(false) }
+    var ratingDefaultDialog by remember { mutableStateOf(false) }
 
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
@@ -196,6 +200,26 @@ fun SettingsScreen(
                     }
                 }
                 Divider()
+                SettingRow(IconKind.Star, "评分上限", onClick = { ratingMaxDialog = true }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${state.ratingMax} 星",
+                            style = DsType.label.copy(color = c.textSecondary, fontSize = 14.sp)
+                        )
+                        DsIcon(IconKind.ChevronRight, size = 15.dp, tint = c.textTertiary)
+                    }
+                }
+                Divider()
+                SettingRow(IconKind.StarFilled, "点击默认评分", onClick = { ratingDefaultDialog = true }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${state.ratingDefault} 星",
+                            style = DsType.label.copy(color = c.textSecondary, fontSize = 14.sp)
+                        )
+                        DsIcon(IconKind.ChevronRight, size = 15.dp, tint = c.textTertiary)
+                    }
+                }
+                Divider()
                 SettingRow(IconKind.Speaker, "朗读音色", onClick = { voiceDialog = true }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -300,6 +324,44 @@ fun SettingsScreen(
                     onVerify { result = it ?: "连接正常，Key 可用" }
                 }) { Text("测试连接") }
             },
+            containerColor = c.surface
+        )
+    }
+
+    if (ratingMaxDialog) {
+        AlertDialog(
+            onDismissRequest = { ratingMaxDialog = false },
+            title = { Text("评分上限", style = DsType.title.copy(color = c.text)) },
+            text = {
+                Column {
+                    (5 downTo 1).forEach { v ->
+                        ModelOption("$v", "$v 星", state.ratingMax.toString()) {
+                            onRatingMax(v); ratingMaxDialog = false
+                        }
+                        if (v > 1) Spacer(Modifier.height(4.dp))
+                    }
+                }
+            },
+            confirmButton = {},
+            containerColor = c.surface
+        )
+    }
+
+    if (ratingDefaultDialog) {
+        AlertDialog(
+            onDismissRequest = { ratingDefaultDialog = false },
+            title = { Text("点击星星时的默认评分", style = DsType.title.copy(color = c.text)) },
+            text = {
+                Column {
+                    (1..state.ratingMax.coerceIn(1, 5)).forEach { v ->
+                        ModelOption("$v", "$v 星（不超过上限）", state.ratingDefault.toString()) {
+                            onRatingDefault(v); ratingDefaultDialog = false
+                        }
+                        if (v < state.ratingMax) Spacer(Modifier.height(4.dp))
+                    }
+                }
+            },
+            confirmButton = {},
             containerColor = c.surface
         )
     }

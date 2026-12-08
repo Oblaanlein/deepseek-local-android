@@ -73,7 +73,11 @@ fun MessageItem(
     voice: String,
     autoCollapseLong: Boolean,
     onEditReply: (String, String) -> Unit,
-    onPreviewAttachment: (List<com.local.dsapp.data.Attachment>, Int) -> Unit
+    onPreviewAttachment: (List<com.local.dsapp.data.Attachment>, Int) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onSetRating: (String, Int) -> Unit,
+    ratingMax: Int,
+    ratingDefault: Int
 ) {
     if (msg.isUser) {
         UserMessage(msg, siblings, autoCollapseLong, onSwitchBranch, onEdit, onToast, onPreviewAttachment)
@@ -81,7 +85,8 @@ fun MessageItem(
         AssistantMessage(
             msg, siblings, autoCollapseThinking, showUsage, streaming,
             onRegenerate, onSwitchBranch, onToast, onOpenUrl, apiKey, voice,
-            onEditReply, onPreviewAttachment
+            onEditReply, onPreviewAttachment,
+            onToggleFavorite, onSetRating, ratingMax, ratingDefault
         )
     }
 }
@@ -392,7 +397,11 @@ private fun AssistantMessage(
     apiKey: String,
     voice: String,
     onEditReply: (String, String) -> Unit,
-    onPreviewAttachment: (List<com.local.dsapp.data.Attachment>, Int) -> Unit
+    onPreviewAttachment: (List<com.local.dsapp.data.Attachment>, Int) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onSetRating: (String, Int) -> Unit,
+    ratingMax: Int,
+    ratingDefault: Int
 ) {
     val c = LocalDsColors.current
     val thinking = msg.thinkingText
@@ -555,7 +564,11 @@ private fun AssistantMessage(
                 onToggleSpeak = {
                     ReadAloud.toggle(apiKey, msg.id, msg.plainText, voice) { onToast(it) }
                 },
-                onToast = onToast
+                onToast = onToast,
+                onToggleFavorite = { onToggleFavorite(msg.id) },
+                onSetRating = { onSetRating(msg.id, it) },
+                ratingMax = ratingMax,
+                ratingDefault = ratingDefault
             )
         }
     }
@@ -621,9 +634,14 @@ private fun ActionRow(
     onSwitchBranch: (Int) -> Unit,
     onRegenerate: () -> Unit,
     onToggleSpeak: () -> Unit,
-    onToast: (String) -> Unit
+    onToast: (String) -> Unit,
+    onToggleFavorite: () -> Unit,
+    onSetRating: (Int) -> Unit,
+    ratingMax: Int,
+    ratingDefault: Int
 ) {
     val c = LocalDsColors.current
+    var ratingDialog by remember { mutableStateOf(false) }
 
     Row(
         Modifier
@@ -659,6 +677,49 @@ private fun ActionRow(
                 DsIcon(IconKind.Speaker, size = 18.dp, tint = c.textTertiary, stroke = 1.6f)
             } else {
                 ReadingBars(playing = readStatus == ReadAloud.Status.Playing, tint = c.accent)
+            }
+        }
+
+        // 收藏
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onToggleFavorite)
+                .padding(horizontal = 9.dp, vertical = 7.dp)
+        ) {
+            DsIcon(
+                if (msg.favorited) IconKind.BookmarkFilled else IconKind.Bookmark,
+                size = 18.dp,
+                tint = if (msg.favorited) c.accent else c.textTertiary,
+                stroke = 1.6f
+            )
+        }
+
+        // 星级：点一下给默认分（再点取消），长按自己选 1..上限
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { onSetRating(if (msg.rating > 0) 0 else ratingDefault) },
+                    onLongClick = { ratingDialog = true }
+                )
+                .padding(horizontal = 9.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            DsIcon(
+                if (msg.rating > 0) IconKind.StarFilled else IconKind.Star,
+                size = 18.dp,
+                tint = if (msg.rating > 0) Color(0xFFE0A030) else c.textTertiary,
+                stroke = 1.5f
+            )
+            if (msg.rating > 0) {
+                Spacer(Modifier.width(3.dp))
+                Text(
+                    "${msg.rating}",
+                    style = DsType.label.copy(color = c.textSecondary, fontSize = 12.sp)
+                )
             }
         }
 
@@ -698,6 +759,58 @@ private fun ActionRow(
         if (openDetail && detail != null) {
             UsageDialog(detail) { openDetail = false }
         }
+    }
+
+    if (ratingDialog) {
+        AlertDialog(
+            onDismissRequest = { ratingDialog = false },
+            containerColor = c.surface,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("给这条回答打分", style = DsType.title.copy(color = c.text, fontSize = 16.sp)) },
+            text = {
+                Column {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        (1..ratingMax.coerceIn(1, 5)).forEach { star ->
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        onSetRating(star)
+                                        ratingDialog = false
+                                    }
+                                    .padding(6.dp)
+                            ) {
+                                DsIcon(
+                                    if (star <= msg.rating) IconKind.StarFilled else IconKind.Star,
+                                    size = 30.dp,
+                                    tint = if (star <= msg.rating) Color(0xFFE0A030) else c.textTertiary,
+                                    stroke = 1.4f
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "点一下给默认 ${ratingDefault.coerceAtMost(ratingMax)} 星，再点一下取消",
+                        style = DsType.label.copy(color = c.textTertiary, fontSize = 11.5.sp),
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onSetRating(0)
+                    ratingDialog = false
+                }) { Text("清除评分", color = c.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { ratingDialog = false }) { Text("取消") }
+            }
+        )
     }
 }
 

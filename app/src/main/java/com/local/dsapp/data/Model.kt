@@ -55,7 +55,11 @@ data class Msg(
     val thinkSeconds: Long = 0,
     val attachments: List<Attachment> = emptyList(),
     val parentId: String? = null,
-    val selectedChildId: String? = null
+    val selectedChildId: String? = null,
+    /** 收藏夹 */
+    val favorited: Boolean = false,
+    /** 星级评分 0..5，0 表示没评 */
+    val rating: Int = 0
 ) {
     val isUser: Boolean get() = role == "user"
 
@@ -211,6 +215,8 @@ fun Msg.toJson(): JSONObject = JSONObject().apply {
     if (attachments.isNotEmpty()) put("attachments", JSONArray().apply { attachments.forEach { a -> put(JSONObject().apply { put("id", a.id); put("name", a.name); put("mime", a.mime); put("path", a.path); put("isImage", a.isImage); put("size", a.size) }) } })
     put("parentId", parentId ?: JSONObject.NULL)
     put("selectedChildId", selectedChildId ?: JSONObject.NULL)
+    if (favorited) put("favorited", true)
+    if (rating != 0) put("rating", rating)
     put("blocks", JSONArray().apply { blocks.forEach { put(it.toJson()) } })
     usage?.let {
         put("usage", JSONObject().apply {
@@ -239,6 +245,8 @@ fun msgFromJson(o: JSONObject): Msg = Msg(
     attachments = o.optJSONArray("attachments")?.let { arr -> (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { a -> Attachment(id = a.optString("id"), name = a.optString("name"), mime = a.optString("mime"), path = a.optString("path"), isImage = a.optBoolean("isImage"), size = a.optLong("size")) } } } ?: emptyList(),
     parentId = if (o.isNull("parentId")) null else o.optString("parentId"),
     selectedChildId = if (o.isNull("selectedChildId")) null else o.optString("selectedChildId"),
+    favorited = o.optBoolean("favorited"),
+    rating = o.optInt("rating"),
     usage = o.optJSONObject("usage")?.let {
         Usage(
             input = it.optInt("input"),

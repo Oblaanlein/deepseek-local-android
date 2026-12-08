@@ -93,6 +93,9 @@ fun ChatScreen(
     onDeleteRounds: (Collection<String>) -> Unit,
     onEditReply: (String, String) -> Unit,
     onShareAttachment: (String, Attachment) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onSetRating: (String, Int) -> Unit,
+    onJumpConsumed: () -> Unit,
     scrollBarStyle: Int = 0,
     onToggleAttach: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
@@ -124,6 +127,17 @@ fun ChatScreen(
     }
 
     val scope = rememberCoroutineScope()
+
+    // 从收藏夹跳过来：定位到那条回答
+    LaunchedEffect(state.pendingJump, chain.size) {
+        val id = state.pendingJump ?: return@LaunchedEffect
+        val idx = chain.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            jumpTarget = idx
+            onJumpConsumed()
+        }
+    }
+
     LaunchedEffect(jumpTarget) {
         jumpTarget?.let { idx ->
             if (idx in chain.indices) {
@@ -180,7 +194,9 @@ fun ChatScreen(
                         state, chain, siblingMap, listState,
                         onRegenerate, onEdit, onSwitchBranch, onToast, onOpenUrl,
                         onEditReply = onEditReply,
-                        onPreviewAttachment = { list, idx -> previewSet = list to idx }
+                        onPreviewAttachment = { list, idx -> previewSet = list to idx },
+                        onToggleFavorite = onToggleFavorite,
+                        onSetRating = onSetRating
                     )
                 }
             }
@@ -405,7 +421,9 @@ private fun MessageList(
     onToast: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onEditReply: (String, String) -> Unit,
-    onPreviewAttachment: (List<Attachment>, Int) -> Unit
+    onPreviewAttachment: (List<Attachment>, Int) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onSetRating: (String, Int) -> Unit
 ) {
     val c = LocalDsColors.current
     val scope = rememberCoroutineScope()
@@ -542,7 +560,11 @@ private fun MessageList(
                 voice = state.voice,
                 autoCollapseLong = state.autoCollapseLong,
                 onEditReply = onEditReply,
-                onPreviewAttachment = onPreviewAttachment
+                onPreviewAttachment = onPreviewAttachment,
+                onToggleFavorite = onToggleFavorite,
+                onSetRating = onSetRating,
+                ratingMax = state.ratingMax,
+                ratingDefault = state.ratingDefault
             )
         }
     }

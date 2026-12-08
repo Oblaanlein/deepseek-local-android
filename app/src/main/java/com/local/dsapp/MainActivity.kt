@@ -73,6 +73,23 @@ class MainActivity : ComponentActivity() {
         setContent {
             DsTheme(dark = isSystemInDarkTheme()) { Root(vm) }
         }
+        handleJump(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleJump(intent)
+    }
+
+    /** 从收藏夹跳过来：打开会话并定位到那条回答 */
+    private fun handleJump(i: Intent?) {
+        val sid = i?.getStringExtra("sessionId") ?: return
+        val mid = i.getStringExtra("msgId")
+        if (mid != null) vm.openSessionAt(sid, mid) else vm.openSession(sid)
+        // 消费掉，避免旋转屏幕等场景重复触发
+        i.removeExtra("sessionId")
+        i.removeExtra("msgId")
     }
 }
 
@@ -108,6 +125,8 @@ private fun Root(vm: ChatViewModel) {
                 onVoice = vm::setVoice,
                 onAutoCollapseLong = vm::setAutoCollapseLong,
                 onScrollBarStyle = vm::setScrollBarStyle,
+                onRatingMax = vm::setRatingMax,
+                onRatingDefault = vm::setRatingDefault,
                 onRefreshBalance = vm::refreshBalance,
                 onExport = { vm.exportZip() },
                 onImport = { uri -> vm.pickImport(uri) },
@@ -133,6 +152,9 @@ private fun Root(vm: ChatViewModel) {
                 onDeleteRounds = { ids -> vm.deleteRounds(ids) },
                 onEditReply = { id, text -> vm.editAssistantText(id, text) },
                 onShareAttachment = { id, a -> vm.shareAttachmentTo(id, a) },
+                onToggleFavorite = { id -> vm.toggleFavorite(id) },
+                onSetRating = { id, stars -> vm.setRating(id, stars) },
+                onJumpConsumed = { vm.consumeJump() },
                 scrollBarStyle = state.scrollBarStyle,
                 onToggleAttach = { vm.toggleAttach() },
                 onRemoveAttachment = { id -> vm.removeAttachment(id) },
@@ -160,6 +182,10 @@ private fun Root(vm: ChatViewModel) {
             onSettings = {
                 vm.openDrawer(false)
                 vm.openSettings(true)
+            },
+            onFavorites = {
+                vm.openDrawer(false)
+                context.startActivity(Intent(context, FavoritesActivity::class.java))
             }
         )
 

@@ -123,6 +123,16 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("showUsage", true)
         set(v) = prefs.edit().putBoolean("showUsage", v).apply()
 
+    /** 星级评分上限 1..5 */
+    var ratingMax: Int
+        get() = prefs.getInt("ratingMax", 5).coerceIn(1, 5)
+        set(v) = prefs.edit().putInt("ratingMax", v.coerceIn(1, 5)).apply()
+
+    /** 点一下星星时的默认评分，不会超过上限 */
+    var ratingDefault: Int
+        get() = prefs.getInt("ratingDefault", 5).coerceIn(1, ratingMax)
+        set(v) = prefs.edit().putInt("ratingDefault", v.coerceIn(1, ratingMax)).apply()
+
     /** 轮次栏滚动条样式：0 = 宽条（默认），1 = 细线 + 方块把手 */
     var scrollBarStyle: Int
         get() = prefs.getInt("scrollBarStyle", 0)

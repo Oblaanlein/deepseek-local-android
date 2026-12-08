@@ -13,6 +13,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -73,7 +74,8 @@ fun HistoryDrawer(
     onDeleteSelected: () -> Unit,
     onPinSelected: () -> Unit,
     onNewChat: () -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    onFavorites: () -> Unit
 ) {
     val c = LocalDsColors.current
     var query by remember { mutableStateOf("") }
@@ -141,22 +143,49 @@ fun HistoryDrawer(
                 if (selecting) {
                     SelectBar(onPinSelected, onDelete = { confirmBatch = true })
                 } else {
-                    // 底部：齿轮 + 设置（本地版没有账号体系）
+                    // 底部竖切成两半：左边设置，右边收藏夹
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable(onClick = onSettings)
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .height(IntrinsicSize.Min)
                     ) {
-                        DsIcon(IconKind.Gear, size = 20.dp, tint = c.text, stroke = 1.6f)
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            "设置",
-                            style = DsType.body.copy(color = c.text, fontSize = 15.sp),
-                            modifier = Modifier.weight(1f)
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(onClick = onSettings)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            DsIcon(IconKind.Gear, size = 20.dp, tint = c.text, stroke = 1.6f)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                "设置",
+                                style = DsType.body.copy(color = c.text, fontSize = 15.sp)
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .padding(vertical = 10.dp)
+                                .background(c.divider)
                         )
-                        DsIcon(IconKind.ChevronRight, size = 15.dp, tint = c.textTertiary)
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(onClick = onFavorites)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            DsIcon(IconKind.Bookmark, size = 20.dp, tint = c.text, stroke = 1.6f)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                "收藏夹",
+                                style = DsType.body.copy(color = c.text, fontSize = 15.sp)
+                            )
+                        }
                     }
                 }
             }

@@ -381,7 +381,8 @@ private fun TurnRow(
                 .fillMaxWidth()
                 .background(bg)
                 .clickable(onClick = if (multi) onToggle else onJump)
-                .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                // 右边留 28dp：滚动条的触摸区是 24dp，不能让「…」被它盖住
+                .padding(start = 14.dp, end = 28.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.Top
         ) {
             Box(
@@ -443,6 +444,7 @@ private fun TurnRow(
                     if (checked) DsIcon(IconKind.Check, size = 13.dp, tint = Color.White, stroke = 2.2f)
                 }
             } else {
+                Spacer(Modifier.width(8.dp))
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(8.dp))

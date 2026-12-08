@@ -28,7 +28,8 @@ enum class IconKind {
     Menu, Plus, PlusCircle, SpeakerOff, Speaker, Atom, Globe, Mic, Send,
     Copy, ThumbUp, ThumbDown, Share, Refresh, ChevronDown, ChevronRight,
     ChevronLeft, More, Search, Close, Check, Sliders, Pin, Stop, ArrowUp,
-    User, Trash, Pencil, SelectText, Turns, Gear, Camera, Image, File, Play
+    User, Trash, Pencil, SelectText, Turns, Gear, Camera, Image, File, Play,
+    Bookmark, BookmarkFilled, Star, StarFilled
 }
 
 @Composable
@@ -64,6 +65,25 @@ fun DsIcon(
             drawArc(tint, start, sweep, false, pt(x, y), Size(w * s, h * s), style = st)
 
         when (kind) {
+            // 收藏：书签形状，收藏后填实
+            IconKind.Bookmark, IconKind.BookmarkFilled -> {
+                val p = Path().apply {
+                    moveTo(6.2f * s, 3.6f * s)
+                    lineTo(17.8f * s, 3.6f * s)
+                    lineTo(17.8f * s, 20.6f * s)
+                    lineTo(12f * s, 16.2f * s)
+                    lineTo(6.2f * s, 20.6f * s)
+                    close()
+                }
+                if (kind == IconKind.BookmarkFilled) drawPath(p, tint) else drawPath(p, tint, style = st)
+            }
+
+            // 星级：未评分画空心，已评分画实心
+            IconKind.Star, IconKind.StarFilled -> {
+                val p = starPath(12f, 12.6f, 8.4f, 3.7f, s)
+                if (kind == IconKind.StarFilled) drawPath(p, tint) else drawPath(p, tint, style = st)
+            }
+
             IconKind.Menu -> {
                 ln(3.5f, 7f, 20.5f, 7f)
                 ln(3.5f, 12f, 20.5f, 12f)
@@ -359,4 +379,18 @@ private fun DrawScope.thumb(tint: Color, s: Float, st: Stroke) {
         close()
     }
     drawPath(p, tint, style = st)
+}
+
+/** 五角星路径（外接半径 r，内半径 inner） */
+private fun starPath(cx: Float, cy: Float, r: Float, inner: Float, s: Float, points: Int = 5): Path {
+    val p = Path()
+    for (i in 0 until points * 2) {
+        val rad = if (i % 2 == 0) r else inner
+        val a = (-Math.PI / 2 + i * Math.PI / points).toFloat()
+        val x = cx + rad * kotlin.math.cos(a)
+        val y = cy + rad * kotlin.math.sin(a)
+        if (i == 0) p.moveTo(x * s, y * s) else p.lineTo(x * s, y * s)
+    }
+    p.close()
+    return p
 }
