@@ -143,3 +143,129 @@ class Settings(context: Context) {
         get() = prefs.getInt("themeMode", 0)
         set(v) = prefs.edit().putInt("themeMode", v).apply()
 }
+
+
+/** 收藏条目：只存展示需要的字段，不碰会话本体 */
+data class FavEntry(
+    val sessionId: String,
+    val sessionTitle: String,
+    val msgId: String,
+    val question: String,
+    val answer: String,
+    val at: Long
+)
+
+/**
+ * 收藏索引，单独一份 prefs。
+ *
+ * 之前收藏夹是「把所有会话 JSON 全解析一遍再筛」，几十 MB 的库要等好几秒。
+ * 现在收藏/取消时顺手维护一份小索引，列表页只读这份（几十条），秒开。
+ * 老数据用 isBuilt 标记：第一次打开时全量扫一遍并落盘，之后都走索引。
+ */
+class FavStore(context: Context) {
+
+    private val prefs = context.applicationContext
+        .getSharedPreferences("dsapp-favorites", Context.MODE_PRIVATE)
+
+    private fun read(): MutableList<FavEntry> {
+        val raw = prefs.getString(KEY, null) ?: return mutableListOf()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return mutableListOf()
+        val out = ArrayList<FavEntry>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(
+                FavEntry(
+                    sessionId = o.optString("sessionId"),
+                    sessionTitle = o.optString("sessionTitle"),
+                    msgId = o.optString("msgId"),
+                    question = o.optString("question"),
+                    answer = o.optString("answer"),
+                    at = o.optLong("at")
+                )
+            )
+        }
+        return out
+    }
+
+    private fun write(list: List<FavEntry>) {
+        val arr = JSONArray()
+        list.forEach { e ->
+            arr.put(
+                JSONObject()
+                    .put("sessionId", e.sessionId)
+                    .put("sessionTitle", e.sessionTitle)
+                    .put("msgId", e.msgId)
+                    .put("question", e.question)
+                    .put("answer", e.answer)
+                    .put("at", e.at)
+            )
+        }
+        prefs.edit().putString(KEY, arr.toString()).apply()
+    }
+
+    fun all(): List<FavEntry> = read()
+
+    fun isBuilt(): Boolean = prefs.getBoolean(KEY_BUILT, false)
+
+    fun put(e: FavEntry) {
+        val l = read()
+        l.removeAll { it.sessionId == e.sessionId && it.msgId == e.msgId }
+        l.add(0, e)
+        write(l)
+    }
+
+    fun remove(sessionId: String, msgId: String) {
+        val l = read()
+        l.removeAll { it.sessionId == sessionId && it.msgId == msgId }
+        write(l)
+    }
+
+    fun removeSessions(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val l = read()
+        l.removeAll { it.sessionId in ids }
+        write(l)
+    }
+
+    fun removeMessages(sessionId: String, msgIds: Collection<String>) {
+        if (msgIds.isEmpty()) return
+        val l = read()
+        l.removeAll { it.sessionId == sessionId && it.msgId in msgIds }
+        write(l)
+    }
+
+    fun renameSession(sessionId: String, title: String) {
+        val l = read()
+        var changed = false
+        l.replaceAll {
+            if (it.sessionId == sessionId) {
+                changed = true
+                it.copy(sessionTitle = title)
+            } else it
+        }
+        if (changed) write(l)
+    }
+
+    fun updateAnswer(sessionId: String, msgId: String, answer: String) {
+        val l = read()
+        var changed = false
+        l.replaceAll {
+            if (it.sessionId == sessionId && it.msgId == msgId) {
+                changed = true
+                it.copy(answer = answer)
+            } else it
+        }
+        if (changed) write(l)
+    }
+
+    /** 全量重建（首次迁移用） */
+    fun replaceAll(list: List<FavEntry>) {
+        write(list)
+        prefs.edit().putBoolean(KEY_BUILT, true).apply()
+    }
+
+    private companion object {
+        const val KEY = "index"
+        const val KEY_BUILT = "built"
+    }
+}

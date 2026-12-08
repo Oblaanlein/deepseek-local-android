@@ -40,6 +40,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.local.dsapp.data.FavEntry
+import com.local.dsapp.data.FavStore
 import com.local.dsapp.data.Store
 import com.local.dsapp.ui.DsIcon
 import com.local.dsapp.ui.DsTheme
@@ -84,8 +86,19 @@ private fun FavoritesScreen(activity: ComponentActivity) {
     var groups by remember { mutableStateOf<List<FavGroup>?>(null) }
     var openId by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
+    var reloadKey by remember { mutableStateOf(0) }
+    LaunchedEffect(reloadKey) {
         groups = withContext(Dispatchers.IO) { loadFavorites(activity) }
+    }
+
+    // 从对话返回时重新读一次（可能在对话里取消了收藏）
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) reloadKey++
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
     BackHandler(enabled = openId != null) { openId = null }
@@ -99,23 +112,21 @@ private fun FavoritesScreen(activity: ComponentActivity) {
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // 顶栏：二级时左边是返回箭头
+        // 顶栏：左上角返回（一级关掉收藏夹，二级回上一级）
         Row(
             Modifier
                 .fillMaxWidth()
                 .height(52.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (openGroup != null) {
-                Box(
-                    Modifier
-                        .clickable { openId = null }
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    DsIcon(IconKind.ChevronLeft, size = 22.dp, tint = c.text, stroke = 1.9f)
-                }
-            } else {
-                Spacer(Modifier.width(14.dp))
+            Box(
+                Modifier
+                    .clickable {
+                        if (openGroup != null) openId = null else activity.finish()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                DsIcon(IconKind.ChevronLeft, size = 22.dp, tint = c.text, stroke = 1.9f)
             }
             Text(
                 openGroup?.title?.ifBlank { "新对话" } ?: "收藏夹",
@@ -209,8 +220,10 @@ private fun FavoritesScreen(activity: ComponentActivity) {
                                     Intent(activity, MainActivity::class.java).apply {
                                         putExtra("sessionId", openGroup.sessionId)
                                         putExtra("msgId", item.msgId)
+                                        // REORDER_TO_FRONT：把已在栈里的主界面提到前面，
+                                        // 但不销毁收藏夹，所以从对话按返回能回到这里
                                         addFlags(
-                                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
                                                 Intent.FLAG_ACTIVITY_SINGLE_TOP
                                         )
                                     }
@@ -238,20 +251,48 @@ private fun FavoritesScreen(activity: ComponentActivity) {
     }
 }
 
-/** 扫一遍所有会话，把收藏的回答按对话分组 */
+/**
+ * 读收藏：只读 FavStore 里的小索引（几十条），不再解析全部会话。
+ * 首次升级时索引还不存在，扫一遍建好，之后都是秒开。
+ */
 private fun loadFavorites(ctx: Context): List<FavGroup> {
-    return Store(ctx).sessions().mapNotNull { s ->
+    val favStore = FavStore(ctx)
+    val entries = if (favStore.isBuilt()) {
+        favStore.all()
+    } else {
+        val scanned = scanFavorites(ctx)
+        favStore.replaceAll(scanned)
+        scanned
+    }
+    return entries
+        .sortedByDescending { it.at }
+        .groupBy { it.sessionId }
+        .map { (sid, list) ->
+            FavGroup(
+                sessionId = sid,
+                title = list.first().sessionTitle,
+                items = list.map { FavItem(it.msgId, it.question, it.answer) }
+            )
+        }
+}
+
+/** 一次性迁移：把会话里已标记的收藏抽出来 */
+private fun scanFavorites(ctx: Context): List<FavEntry> {
+    val out = ArrayList<FavEntry>()
+    Store(ctx).sessions().forEach { s ->
         val byId = s.messages.associateBy { it.id }
-        val items = s.messages
-            .filter { it.favorited && !it.isUser }
-            .sortedByDescending { it.createdAt }
-            .map { m ->
-                FavItem(
+        s.messages.filter { it.favorited && !it.isUser }.forEach { m ->
+            out.add(
+                FavEntry(
+                    sessionId = s.id,
+                    sessionTitle = s.title,
                     msgId = m.id,
                     question = m.parentId?.let { byId[it]?.text }.orEmpty(),
-                    answer = m.plainText
+                    answer = m.plainText,
+                    at = m.createdAt
                 )
-            }
-        if (items.isEmpty()) null else FavGroup(s.id, s.title, items)
+            )
+        }
     }
+    return out
 }

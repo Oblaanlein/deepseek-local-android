@@ -85,6 +85,7 @@ data class UiState(
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = Store(app)
+    private val favStore = com.local.dsapp.data.FavStore(app)
     private val settings = Settings(app)
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -140,7 +141,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteSession(id: String) {
         // 内存里摘掉即可；store.sessions() 会把全部会话重新解析一遍（大会话要几百毫秒）
-        viewModelScope.launch(Dispatchers.IO) { runCatching { store.delete(id) } }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { store.delete(id) }
+            runCatching { favStore.removeSessions(listOf(id)) }
+        }
         _state.update { st ->
             st.copy(
                 sessions = st.sessions.filterNot { it.id == id },
@@ -154,6 +158,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val s = store.load(id) ?: return
         val next = s.copy(title = title, updatedAt = System.currentTimeMillis())
         persist(next)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { favStore.renameSession(id, title) }
+        }
         _state.update { st ->
             st.copy(
                 sessions = withSession(st.sessions, next),
@@ -185,7 +192,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteSelected() {
         val ids = _state.value.selectedIds
         // 批量删：索引只写一次，且不重新解析全部会话
-        viewModelScope.launch(Dispatchers.IO) { runCatching { store.deleteAll(ids) } }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { store.deleteAll(ids) }
+            runCatching { favStore.removeSessions(ids) }
+        }
         _state.update { st ->
             st.copy(
                 sessions = st.sessions.filterNot { it.id in ids },
@@ -531,6 +541,28 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             messages = s.messages.map { if (it.id == msgId) it.copy(favorited = !m.favorited) else it }
         )
         persist(next)
+        // 顺手维护收藏索引：列表页只读这份，不用再扫全部会话
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                if (m.favorited) {
+                    favStore.remove(s.id, msgId)
+                } else {
+                    val question = m.parentId
+                        ?.let { pid -> s.messages.firstOrNull { it.id == pid }?.text }
+                        .orEmpty()
+                    favStore.put(
+                        com.local.dsapp.data.FavEntry(
+                            sessionId = s.id,
+                            sessionTitle = s.title,
+                            msgId = msgId,
+                            question = question,
+                            answer = m.plainText,
+                            at = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        }
         _state.update {
             it.copy(
                 active = next,
@@ -553,10 +585,48 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(active = next, sessions = withSession(it.sessions, next)) }
     }
 
-    /** 从收藏夹点进来：打开会话并定位到那条回答 */
+    /**
+     * 从收藏夹点进来：打开会话、**切到那条回答所在的分支**、再定位。
+     * 收藏的回答可能是「重新生成」出来的兄弟节点，不切分支的话只会滚到那个位置，
+     * 看到的却是当前选中的另一条。
+     */
     fun openSessionAt(sessionId: String, msgId: String) {
-        openSession(sessionId)
-        _state.update { it.copy(pendingJump = msgId) }
+        ReadAloud.stop()
+        val loaded = store.load(sessionId) ?: return
+        val next = revealBranch(loaded, msgId)
+        if (next != loaded) {
+            persist(next)
+            _state.update { it.copy(sessions = withSession(it.sessions, next)) }
+        }
+        _state.update {
+            it.copy(
+                active = next,
+                drawerOpen = false,
+                editingId = null,
+                selecting = false,
+                pendingJump = msgId
+            )
+        }
+    }
+
+    /** 把 target 所在的路径一路 selectChild 上去，让它出现在可见链里 */
+    private fun revealBranch(session: Session, targetId: String): Session {
+        val byId = session.messages.associateBy { it.id }
+        if (!byId.containsKey(targetId)) return session
+        val path = ArrayList<String>()
+        var cur: Msg? = byId[targetId]
+        val guard = HashSet<String>()
+        while (cur != null && guard.add(cur.id)) {
+            path.add(cur.id)
+            cur = cur.parentId?.let { byId[it] }
+        }
+        if (path.isEmpty()) return session
+        path.reverse()
+        var s = session.copy(rootMessageId = path.first())
+        for (i in 0 until path.size - 1) {
+            s = s.selectChild(path[i], path[i + 1])
+        }
+        return s
     }
 
     fun consumeJump() = _state.update { it.copy(pendingJump = null) }
@@ -578,6 +648,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             )
         )
         persist(next)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { favStore.updateAnswer(s.id, msgId, text) }
+        }
         _state.update { it.copy(active = next, sessions = withSession(it.sessions, next)) }
     }
 
@@ -653,11 +726,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /** 删除轮次后，把被删消息的收藏索引一并清掉 */
+    private fun dropFavs(before: Session, after: Session) {
+        val kept = after.messages.mapTo(HashSet()) { it.id }
+        val removed = before.messages.mapNotNull { if (it.id in kept) null else it.id }
+        if (removed.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { favStore.removeMessages(before.id, removed) }
+        }
+    }
+
     /** 删除某一轮问答：把它和它的回答摘掉，后面的轮次接回上一轮（官方网页版的按轮删除） */
     fun deleteRound(userMsgId: String) {
         val s = _state.value.active ?: return
         val next = removeRounds(s, listOf(userMsgId))
         persist(next)
+        dropFavs(s, next)
         _state.update { it.copy(active = next, sessions = withSession(it.sessions, next)) }
     }
 
@@ -667,6 +751,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (userMsgIds.isEmpty()) return
         val next = removeRounds(s, userMsgIds)
         persist(next)
+        dropFavs(s, next)
         _state.update { it.copy(active = next, sessions = withSession(it.sessions, next)) }
     }
 
